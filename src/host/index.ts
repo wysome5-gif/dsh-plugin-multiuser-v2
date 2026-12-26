@@ -1,0 +1,911 @@
+import path from 'node:path';
+import type {
+  CatalogModelInfo,
+  InstalledPluginInfo,
+  MultiuserPluginConfig,
+  MultiuserSnapshot,
+} from '../shared/types.js';
+import { resolveLocalizedText } from '../shared/localize.js';
+import { buildUiFlags } from '../shared/types.js';
+import { LdapAuthService } from './auth/ldap-service.js';
+import { hashPassword } from './auth/password.js';
+import { authenticateRequestUser, createMultiuserAuthProvider } from './auth/provider.js';
+import { LoginRateLimiter } from './auth/rate-limit.js';
+import { createHttpMiddleware } from './auth/routes.js';
+import { ActiveSessionRegistry } from './auth/session-registry.js';
+import { FirstRunSetupManager } from './auth/setup.js';
+import { resolveConfig } from './config.js';
+import { MultiuserRepository, isUserCurrentlyActive } from './db/repository.js';
+import { applyAgentGuard } from './guard/agent-guard.js';
+import { classifyPluginRisk, normalizePluginId } from './guard/plugin-risk.js';
+import { QuotaGuard } from './guard/quota-guard.js';
+import { createMultiuserRemoteAccessPolicy } from './guard/rbac-policy.js';
+import { normalizeEndpoint } from './guard/rpc-guard.js';
+import {
+  UserWorkspaceService,
+  type DshWorkspaceRegistryLike,
+} from './guard/workspace-service.js';
+import { DockerSandboxProvider } from './sandbox/docker-provider.js';
+import { ContainerExecHostProvider } from './sandbox/exec-host.js';
+import { UserSandboxManager } from './sandbox/manager.js';
+import { SandboxOrchestrator } from './sandbox/orchestrator.js';
+import { SandboxProviderResolver } from './sandbox/resolver.js';
+import { createSandboxToolGuards } from './sandbox/tool-interceptor.js';
+import { ensureSessionKey, ensureUserDirectories } from './storage/paths.js';
+import type { DshContext, DshIndexInjection, DshPeerScope } from './types/dsh-ambient.js';
+
+/** Stable DSH plugin name. */
+export const name = 'dsh-plugin-multiuser';
+
+/** Services required before mounting. */
+export const inject = ['connection', 'connection.authentication'];
+
+/** Re-export core building blocks for programmatic testing and integration. */
+export { resolveConfig, resolveLdapDefaults } from './config.js';
+export {
+  MultiuserRepository,
+  BUILTIN_ROLE_GROUPS,
+  computeEffectiveSandboxPolicy,
+  isUserCurrentlyActive,
+  formatUtcDate,
+} from './db/repository.js';
+export {
+  hashPassword,
+  verifyPassword,
+  validatePasswordStrength,
+  hashSessionToken,
+} from './auth/password.js';
+export { encryptSecret, decryptSecret, isEncryptedSecret } from './auth/secret-box.js';
+export {
+  berBoolean,
+  berEnumerated,
+  berInteger,
+  berNull,
+  berOctetString,
+  berSequence,
+  berSet,
+  compileLdapFilter,
+  encodeBerLength,
+  encodeBerTag,
+  escapeLdapDnValue,
+  escapeLdapFilterValue,
+  readBerInteger,
+  readBerString,
+  tryReadBerElement,
+  type BerElement,
+} from './auth/ldap-ber.js';
+export {
+  LdapClient,
+  LdapProtocolError,
+  LDAP_RESULT_SUCCESS,
+  LDAP_RESULT_INVALID_CREDENTIALS,
+  STARTTLS_OID,
+  getEntryAttributeValues,
+  getEntryFirstAttribute,
+  type LdapClientOptions,
+  type LdapEntry,
+} from './auth/ldap-client.js';
+export {
+  LdapAuthService,
+  LdapAuthError,
+  evaluateLdapGroupMapping,
+  extractGroupCn,
+  matchesLdapGroupPattern,
+  normalizeLdapUsername,
+} from './auth/ldap-service.js';
+export { FirstRunSetupManager } from './auth/setup.js';
+export {
+  USER_ID_REGEX,
+  validateUserId,
+  ensureSessionKey,
+  ensureUserDirectories,
+  resolveSafeUserPath,
+} from './storage/paths.js';
+export { LoginRateLimiter } from './auth/rate-limit.js';
+export { ActiveSessionRegistry } from './auth/session-registry.js';
+export { createMultiuserAuthProvider, parseCookie, buildSessionCookie } from './auth/provider.js';
+export { createHttpMiddleware, sanitizeUploadFilename } from './auth/routes.js';
+export { createMultiuserRemoteAccessPolicy } from './guard/rbac-policy.js';
+export {
+  evaluateRpcAccess,
+  redactSecrets,
+  filterModelCatalogForUser,
+  filterSessionsForUser,
+  shouldInterceptRpcEndpoint,
+} from './guard/rpc-guard.js';
+export {
+  applyAgentGuard,
+  evaluateToolPermission,
+  clampSandboxModeForUser,
+  DEFAULT_BASE_PLUGIN_GRANTS,
+  ensureDefaultPluginGrants,
+} from './guard/agent-guard.js';
+export { QuotaGuard } from './guard/quota-guard.js';
+export { UserSandboxManager, buildHardenedContainerArgs, containerNameForUser } from './sandbox/manager.js';
+export { ContainerExecHostProvider } from './sandbox/exec-host.js';
+export {
+  BwrapSandboxProvider,
+  buildBwrapArgs,
+  resolveBwrapCwd,
+  BWRAP_WORKSPACE_MOUNT,
+  BWRAP_VENV_MOUNT,
+} from './sandbox/bwrap-provider.js';
+export {
+  LandlockSandboxProvider,
+  buildLandlockArgs,
+  buildLandlockEnv,
+  resolveLandlockLauncher,
+} from './sandbox/landlock-provider.js';
+export { DockerSandboxProvider } from './sandbox/docker-provider.js';
+export { UnsafeLocalSandboxProvider } from './sandbox/unsafe-local-provider.js';
+export { SandboxProviderResolver, resolveSandboxProvider } from './sandbox/resolver.js';
+export {
+  SandboxOrchestrator,
+  SandboxConcurrencyError,
+} from './sandbox/orchestrator.js';
+export {
+  SandboxDiskQuotaError,
+  scanUserStorageStats,
+  assertWithinDiskQuota,
+  resolveSafeWorkspaceTarget,
+  readSafeWorkspaceFile,
+  writeSafeWorkspaceFile,
+  listSafeWorkspaceFiles,
+  deleteSafeWorkspaceFile,
+} from './sandbox/storage-quota.js';
+export {
+  SandboxUnavailableError,
+  buildFailClosedMessage,
+  buildProxyEnv,
+  filterExtraEnv,
+  resolveUserSandboxDirs,
+  SENSITIVE_ENV_KEY_RE,
+  type SandboxProvider,
+  type SandboxExecuteOptions,
+  type SandboxExecuteResult,
+} from './sandbox/provider.js';
+export {
+  detectPrlimit,
+  buildPrlimitArgs,
+  wrapWithPrlimit,
+  spawnWithLimits,
+  DEFAULT_RESOURCE_LIMITS,
+} from './sandbox/process-runner.js';
+export {
+  ensureUserPythonVenv,
+  commandNeedsPythonVenv,
+  normalizeVenvShebangs,
+} from './sandbox/venv.js';
+export {
+  createSandboxToolGuards,
+  executeToolInSandbox,
+  translatePathToContainer,
+  translatePathForSandbox,
+  SANDBOX_ROUTED_TOOLS,
+} from './sandbox/tool-interceptor.js';
+export {
+  classifyPluginRisk,
+  isHardBlockedPlugin,
+  normalizePluginId,
+  resolvePresetPluginIds,
+  HARD_BLOCKED_PLUGINS,
+  PLUGIN_GRANT_PRESETS,
+} from './guard/plugin-risk.js';
+export {
+  BUILTIN_PLUGIN_CATALOG,
+  lookupBuiltinPluginMeta,
+} from './guard/builtin-plugin-catalog.js';
+export {
+  resolveLocalizedText,
+  humanizePluginId,
+  stripIncludePrefix,
+} from '../shared/localize.js';
+export { UserWorkspaceService, defaultCloudWorkspaceTitle } from './guard/workspace-service.js';
+
+interface HookCheckState {
+  authProvider: boolean;
+  webRequestGate: boolean;
+  rpcGuard: boolean;
+  agentGuard: boolean;
+}
+
+async function ensureBootstrapAdmin(
+  repo: MultiuserRepository,
+  config: ReturnType<typeof resolveConfig>,
+  logger: DshContext['logger'],
+): Promise<void> {
+  if (repo.countAdmins() > 0) return;
+
+  const initUser = config.initAdminUser?.trim();
+  const initPass = config.initAdminPass;
+  if (!initUser || !initPass) {
+    return;
+  }
+
+  const adminId = 'u_admin';
+  const workspacePath = config.explicitWorkspacesDir
+    ? path.join(config.workspacesDir, adminId)
+    : ensureUserDirectories(config.usersDir, adminId).workspaceDir;
+  const passwordHash = await hashPassword(initPass);
+  repo.createUser({
+    id: adminId,
+    username: initUser,
+    displayName: initUser,
+    passwordHash,
+    role: 'admin',
+    workspacePath,
+    dailyTokenLimit: 0,
+    mustChangePassword: true,
+  });
+  repo.writeAuditLog({
+    userId: adminId,
+    action: 'auth.bootstrap_admin',
+    target: initUser,
+    result: 'allow',
+  });
+  logger.info(`[multiuser] Bootstrapped initial admin account "${initUser}" (must_change_password=1).`);
+}
+
+function buildSnapshotForPeer(
+  peer: DshPeerScope,
+  repo: MultiuserRepository,
+  config: ReturnType<typeof resolveConfig>,
+  ldapEnabled: boolean,
+): MultiuserSnapshot {
+  if (peer.principal.kind === 'dsh-user' && typeof peer.principal.userId === 'string') {
+    const user = repo.getUserById(peer.principal.userId);
+    if (user) {
+      const effective = repo.resolveEffectivePermissions(user.id, config);
+      return {
+        userId: user.id,
+        username: user.username,
+        displayName: user.displayName,
+        authSource: user.authSource,
+        groupName: effective.groups[0]?.name,
+        role: user.role,
+        mustChangePassword: user.mustChangePassword,
+        dailyTokenLimit: effective.dailyTokenLimit,
+        expiresAt: user.expiresAt,
+        uiFlags: buildUiFlags(
+          user.role,
+          config.sandboxEnabled && effective.sandboxPolicy.executionMode !== 'disabled',
+          ldapEnabled,
+        ),
+      };
+    }
+  }
+  return {
+    userId: 'admin',
+    username: 'admin',
+    displayName: '管理员',
+    authSource: 'local',
+    role: 'admin',
+    mustChangePassword: false,
+    dailyTokenLimit: 0,
+    uiFlags: buildUiFlags('admin', config.sandboxEnabled, ldapEnabled),
+  };
+}
+
+function extractUsageTokens(payload: unknown): { promptTokens: number; completionTokens: number } | null {
+  if (!payload || typeof payload !== 'object') return null;
+  const rec = payload as Record<string, unknown>;
+  const usageObj =
+    (rec.usage && typeof rec.usage === 'object' ? (rec.usage as Record<string, unknown>) : null) ??
+    (rec.tokenUsage && typeof rec.tokenUsage === 'object'
+      ? (rec.tokenUsage as Record<string, unknown>)
+      : null);
+  if (!usageObj) return null;
+
+  const prompt = Number(
+    usageObj.promptTokens ?? usageObj.inputTokens ?? usageObj.prompt_tokens ?? usageObj.input_tokens ?? 0,
+  );
+  const completion = Number(
+    usageObj.completionTokens ?? usageObj.outputTokens ?? usageObj.completion_tokens ?? usageObj.output_tokens ?? 0,
+  );
+  if (!Number.isFinite(prompt) && !Number.isFinite(completion)) return null;
+  const p = Math.max(0, Math.floor(Number.isFinite(prompt) ? prompt : 0));
+  const c = Math.max(0, Math.floor(Number.isFinite(completion) ? completion : 0));
+  if (p === 0 && c === 0) return null;
+  return { promptTokens: p, completionTokens: c };
+}
+
+/**
+ * Main DSH Host Plugin entry point (`v0.2`).
+ */
+export async function apply(ctx: DshContext, rawConfig: MultiuserPluginConfig = {}): Promise<void> {
+  const config = resolveConfig(rawConfig);
+  const sessionKeyInfo = ensureSessionKey(config.dataDir, config.sessionKey);
+  ctx.logger.info(`[multiuser] Session key loaded (source=${sessionKeyInfo.source}, path=${sessionKeyInfo.path}).`);
+  const repo = new MultiuserRepository(config.dbPath);
+  const rateLimiter = new LoginRateLimiter({
+    windowMs: config.rateLimitWindowMs,
+    maxAttempts: config.rateLimitMaxAttempts,
+    lockMs: config.rateLimitLockMs,
+  });
+  const registry = new ActiveSessionRegistry();
+  const quotaGuard = new QuotaGuard(repo);
+  const workspaceService = new UserWorkspaceService(repo);
+  const ldapService = new LdapAuthService({
+    config,
+    repo,
+    sessionKey: sessionKeyInfo.key,
+    workspaceService,
+  });
+
+  const invalidateUserAccess = (userId?: string): void => {
+    const ra = ctx.get<{ invalidate(p?: unknown): void }>('remoteAccess');
+    if (!ra) return;
+    if (userId) {
+      const user = repo.getUserById(userId);
+      if (user && user.role === 'user') {
+        ra.invalidate({ kind: 'dsh-user', userId: user.id, username: user.username, role: 'user' });
+        return;
+      }
+    }
+    ra.invalidate();
+  };
+
+  const useLegacyContainer =
+    config.sandboxEnabled &&
+    (config.sandboxProvider === 'docker' || config.sandboxProvider === 'podman');
+
+  const sandboxManager = useLegacyContainer
+    ? new UserSandboxManager({
+        config,
+        onAudit: (entry) => repo.writeAuditLog(entry),
+      })
+    : undefined;
+  const execHostProvider = sandboxManager
+    ? new ContainerExecHostProvider(config, sandboxManager)
+    : undefined;
+  const dockerProvider = sandboxManager
+    ? new DockerSandboxProvider(config, sandboxManager)
+    : undefined;
+
+  const sandboxResolver = config.sandboxEnabled
+    ? SandboxProviderResolver.fromConfig(config, {
+        dockerProvider,
+        logger: ctx.logger,
+      })
+    : undefined;
+
+  const orchestrator = new SandboxOrchestrator({
+    config,
+    repo,
+    resolver: sandboxResolver,
+    legacyContainerManager: sandboxManager,
+  });
+
+  sandboxManager?.startIdleReaper();
+
+  if (sandboxResolver) {
+    const probed = await sandboxResolver.tryResolve();
+    if (probed.provider) {
+      ctx.logger.info(`[multiuser] Sandbox provider resolved: ${probed.provider.name}`);
+    } else {
+      ctx.logger.warn(`[multiuser] ${probed.error?.message ?? 'No sandbox provider available (Fail-Closed).'}`);
+    }
+  }
+
+  await ensureBootstrapAdmin(repo, config, ctx.logger);
+  const setupManager = new FirstRunSetupManager(repo);
+  if (setupManager.needsSetup()) {
+    setupManager.printStartupBanner(ctx.logger);
+  }
+
+  // Periodic housekeeping: prune expired DB sessions, evict newly-expired accounts, clean rate limiter
+  const cleanupTimer = setInterval(() => {
+    repo.pruneExpiredSessions();
+    rateLimiter.prune();
+    const now = Date.now();
+    for (const u of repo.listUsers()) {
+      if (u.expiresAt !== null && u.expiresAt > 0 && u.expiresAt <= now) {
+        const removed = repo.deleteSessionsForUser(u.id);
+        if (removed > 0) {
+          void registry.revokeUser(u.id);
+          orchestrator.killUserProcesses(u.id);
+          invalidateUserAccess(u.id);
+        }
+      }
+    }
+  }, 5 * 60_000);
+  cleanupTimer.unref?.();
+
+  ctx.effect(() => async () => {
+    clearInterval(cleanupTimer);
+    orchestrator.killAllProcesses();
+    sandboxManager?.stopIdleReaper();
+    await registry.revokeAll();
+    repo.close();
+  }, 'dsh-plugin-multiuser: shutdown');
+
+  const hookChecks: HookCheckState = {
+    authProvider: false,
+    webRequestGate: false,
+    rpcGuard: false,
+    agentGuard: false,
+  };
+
+  // ---- 1. Register Authentication Provider (`connection.authentication`) ----
+  const connection = ctx.connection ?? ctx.get('connection');
+  const authService = ctx['connection.authentication'] ?? ctx.get('connection.authentication');
+  if (!connection || !authService) {
+    if (config.failClosed) {
+      throw new Error('[multiuser] FAIL-CLOSED: connection / connection.authentication service missing');
+    }
+    ctx.logger.error('[multiuser] connection service unavailable; authentication disabled!');
+    return;
+  }
+
+  const provider = createMultiuserAuthProvider({
+    repo,
+    connection,
+    registry,
+    cookieName: config.cookieName,
+    sessionKey: sessionKeyInfo.key,
+  });
+  const disposeAuth = authService.register(provider);
+  ctx.effect(() => () => { void disposeAuth(); }, 'dsh-plugin-multiuser: auth provider');
+  hookChecks.authProvider = true;
+
+  // ---- 2. Native DSH RBAC Policy (`remoteAccess.registerPolicy`) ----
+  ctx.inject(['remoteAccess'], (raCtx) => {
+    const remoteAccess = raCtx.remoteAccess;
+    if (!remoteAccess) return;
+    const disposePolicy = remoteAccess.registerPolicy(
+      'dsh-user',
+      createMultiuserRemoteAccessPolicy(repo, quotaGuard, workspaceService),
+    );
+    raCtx.effect(() => disposePolicy, 'dsh-plugin-multiuser: remoteAccess policy');
+
+    const originalDecide = remoteAccess.decide.bind(remoteAccess);
+    remoteAccess.decide = (request) => {
+      if (
+        request.action === 'session/create' &&
+        request.principal.kind === 'dsh-user' &&
+        typeof request.principal.userId === 'string'
+      ) {
+        const userId = request.principal.userId;
+        const user = repo.getUserById(userId);
+        const ownedWsId = workspaceService.getWorkspaceId(userId);
+        if (user && isUserCurrentlyActive(user).active) {
+          const wsRes = request.resources.find((r) => r.kind === 'workspace');
+          const wsAllowed = wsRes === undefined || (wsRes.id !== undefined && wsRes.id === ownedWsId);
+          if (wsAllowed) {
+            const sessionsSvc = ctx.get<{ get?(id: string): { header?: { cwd?: string } } | undefined }>('sessions');
+            const wsReg = ctx.get<{ get?(id: string): { sessionIds?: readonly string[] } | undefined }>('workspaceRegistry');
+            const ownedWsSessions = new Set(
+              ownedWsId && wsReg?.get ? wsReg.get(ownedWsId)?.sessionIds ?? [] : [],
+            );
+            let claimedAny = false;
+            for (const res of request.resources) {
+              if (res.kind !== 'session' || !res.id) continue;
+              const sid = res.id;
+              const existingOwner = repo.getSessionOwner(sid);
+              if (existingOwner !== undefined) continue;
+              const live = sessionsSvc?.get?.(sid);
+              if (live?.header?.cwd) {
+                const cwdOwner = workspaceService.findUserIdByCwd(live.header.cwd);
+                if (cwdOwner !== userId) continue;
+              }
+              if (wsRes?.id && ownedWsSessions.size > 0 && !ownedWsSessions.has(sid) && live !== undefined) {
+                const liveOwner = workspaceService.findUserIdByCwd(live.header?.cwd);
+                if (liveOwner !== userId) continue;
+              }
+              try {
+                repo.assignSessionOwner(sid, userId);
+                claimedAny = true;
+              } catch {
+                // Race condition: owned by someone else, let originalDecide reject
+              }
+            }
+            if (claimedAny) {
+              remoteAccess.invalidate(request.principal);
+            }
+          }
+        }
+      }
+      return originalDecide(request);
+    };
+    raCtx.effect(() => () => {
+      remoteAccess.decide = originalDecide;
+    }, 'dsh-plugin-multiuser: session/create pre-claim wrapper');
+
+    hookChecks.rpcGuard = true;
+  });
+  void normalizeEndpoint;
+
+  // ---- 2.5 Provision Dedicated Cloud/Sandbox Workspaces for Regular Users ----
+  ctx.inject(['workspaceRegistry'], async (wsCtx) => {
+    const wsReg = wsCtx.get<DshWorkspaceRegistryLike>('workspaceRegistry');
+    if (!wsReg) return;
+    workspaceService.attachRegistry(wsReg);
+    const provisioned = await workspaceService.ensureAllUsers();
+    if (provisioned > 0) {
+      const ra = ctx.get<{ invalidate(p?: unknown): void }>('remoteAccess');
+      ra?.invalidate();
+      ctx.logger.info(`[multiuser] Provisioned ${provisioned} isolated cloud/sandbox workspace(s).`);
+    }
+  });
+
+  // ---- 4. Register Container Exec Host Provider (if available) ----
+  if (execHostProvider) {
+    ctx.inject(['toolExecHosts'], (execCtx) => {
+      const reg = execCtx.toolExecHosts;
+      if (reg?.register) {
+        const dispose = reg.register(execHostProvider);
+        execCtx.effect(() => dispose, 'dsh-plugin-multiuser: container exec host');
+      }
+    });
+  }
+
+  // ---- 5. WebServer Request Gate, Upgrade Tracking & Index Injection ----
+  ctx.inject(['webServer'], (webCtx) => {
+    const webServer = webCtx.webServer;
+    if (!webServer) return;
+
+    const middleware = createHttpMiddleware({
+      config,
+      repo,
+      rateLimiter,
+      registry,
+      sessionKey: sessionKeyInfo.key,
+      setupManager,
+      ldapService,
+      orchestrator,
+      sandboxManager,
+      sandboxResolver,
+      workspaceService,
+      protocol: () => webServer.protocol,
+      onGrantsChanged: invalidateUserAccess,
+      listInstalledPlugins: async (): Promise<InstalledPluginInfo[]> => {
+        try {
+          type RawMeta = { title?: unknown; description?: unknown; name?: unknown };
+          type RawEntry = {
+            id?: string;
+            entryId?: string | null;
+            name?: unknown;
+            moduleName?: string;
+            description?: unknown;
+            enabled?: boolean | 'conditional';
+            meta?: RawMeta;
+          };
+          type RawPreset = {
+            id?: string;
+            isDefault?: boolean;
+            rows?: RawEntry[];
+          };
+          const inv = ctx.get<{
+            list?(): Promise<
+              | RawEntry[]
+              | { entries?: RawEntry[]; agentPresets?: RawPreset[] }
+            >;
+          }>('pluginInventory');
+          if (!inv?.list) return [];
+          const snapshot = await inv.list();
+          const entries = Array.isArray(snapshot)
+            ? snapshot
+            : Array.isArray(snapshot?.entries)
+              ? snapshot.entries
+              : [];
+          const agentPresets = !Array.isArray(snapshot) && Array.isArray(snapshot?.agentPresets)
+            ? snapshot.agentPresets
+            : [];
+
+          const toolsByPlugin = new Map<string, Set<string>>();
+          try {
+            const toolsSvc = ctx.get<{
+              list?(): Array<{ name?: string; pluginId?: string; source?: string }>;
+            }>('tools');
+            if (typeof toolsSvc?.list === 'function') {
+              const list = toolsSvc.list();
+              if (Array.isArray(list)) {
+                for (const t of list) {
+                  const tName = typeof t?.name === 'string' ? t.name.trim() : '';
+                  const owner = typeof t?.pluginId === 'string'
+                    ? t.pluginId.trim()
+                    : typeof t?.source === 'string'
+                      ? t.source.trim()
+                      : '';
+                  if (!tName || !owner) continue;
+                  const normOwner = normalizePluginId(owner);
+                  let set = toolsByPlugin.get(normOwner);
+                  if (!set) {
+                    set = new Set<string>();
+                    toolsByPlugin.set(normOwner, set);
+                  }
+                  set.add(tName);
+                }
+              }
+            }
+          } catch {
+            // Optional best-effort inspection
+          }
+
+          const seenIds = new Set<string>();
+          const seenNormBusiness = new Set<string>();
+          const results: InstalledPluginInfo[] = [];
+
+          const pushClassified = (raw: RawEntry, fromPreset: boolean): void => {
+            const rawId = String(
+              (typeof raw.entryId === 'string' && raw.entryId.trim()) ||
+              (typeof raw.id === 'string' && raw.id.trim()) ||
+              raw.moduleName ||
+              '',
+            ).trim();
+            if (!rawId) return;
+            const normId = normalizePluginId(rawId);
+            if (seenIds.has(rawId)) return;
+            if (fromPreset && seenNormBusiness.has(normId)) return;
+
+            const moduleName = typeof raw.moduleName === 'string' ? raw.moduleName : undefined;
+            const enabled = typeof raw.enabled === 'boolean' ? raw.enabled : raw.enabled === 'conditional' ? true : undefined;
+            const rawTitle = raw.meta?.title ?? raw.meta?.name ?? raw.name;
+            const rawDesc = raw.meta?.description ?? raw.description;
+            const runtimeTools = toolsByPlugin.get(normId) ?? toolsByPlugin.get(rawId);
+
+            const classified = classifyPluginRisk(
+              {
+                id: rawId,
+                title: resolveLocalizedText(rawTitle, ''),
+                name: resolveLocalizedText(raw.name, ''),
+                moduleName,
+                description: resolveLocalizedText(rawDesc, ''),
+                enabled,
+                tools: runtimeTools ? [...runtimeTools] : undefined,
+              },
+              config.dangerousPlugins,
+            );
+            seenIds.add(rawId);
+            if (classified.layer === 'business' || classified.layer === 'admin_only') {
+              seenNormBusiness.add(normId);
+            }
+            results.push(classified);
+          };
+
+          for (const entry of entries) {
+            pushClassified(entry, false);
+          }
+
+          const sortedPresets = [...agentPresets].sort((a, b) => Number(Boolean(b.isDefault)) - Number(Boolean(a.isDefault)));
+          for (const preset of sortedPresets) {
+            if (!Array.isArray(preset.rows)) continue;
+            for (const row of preset.rows) {
+              if (!row.entryId) continue;
+              pushClassified(row, true);
+            }
+          }
+
+          const layerOrder: Record<InstalledPluginInfo['layer'], number> = {
+            business: 0,
+            admin_only: 1,
+            system_core: 2,
+          };
+          const groupOrder: Record<NonNullable<InstalledPluginInfo['group']>, number> = {
+            basic_chat: 0,
+            sandbox_exec: 1,
+            network_web: 2,
+            third_party_mcp: 3,
+            unclassified: 4,
+          };
+
+          return results.sort((a, b) => {
+            const ld = layerOrder[a.layer] - layerOrder[b.layer];
+            if (ld !== 0) return ld;
+            if (a.layer === 'business' && b.layer === 'business') {
+              const ga = a.group ? groupOrder[a.group] : 99;
+              const gb = b.group ? groupOrder[b.group] : 99;
+              if (ga !== gb) return ga - gb;
+            }
+            return a.name.localeCompare(b.name);
+          });
+        } catch (err) {
+          ctx.logger.warn('[multiuser] Failed to list installed plugins:', err);
+          return [];
+        }
+      },
+      listCatalogModels: async (): Promise<CatalogModelInfo[]> => {
+        try {
+          const llm = ctx.get<{
+            listProviders?(): Array<{ id?: string; providerId?: string; name?: string }>;
+            listModels?(providerId: string): Promise<Array<{ id?: string; modelId?: string; name?: string; displayName?: string }>>;
+          }>('llm');
+          if (!llm?.listProviders || !llm?.listModels) return [];
+          const providers = llm.listProviders();
+          const results: CatalogModelInfo[] = [];
+          for (const provider of providers) {
+            const providerId = String(provider.id ?? provider.providerId ?? '').trim();
+            if (!providerId) continue;
+            try {
+              const models = await llm.listModels(providerId);
+              if (!Array.isArray(models)) continue;
+              for (const m of models) {
+                const modelId = String(m.id ?? m.modelId ?? '').trim();
+                if (!modelId) continue;
+                results.push({
+                  providerId,
+                  modelId,
+                  displayName: m.displayName ?? m.name ?? modelId,
+                });
+              }
+            } catch (providerErr) {
+              ctx.logger.warn(`[multiuser] Failed to list models for provider "${providerId}":`, providerErr);
+            }
+          }
+          return results;
+        } catch (err) {
+          ctx.logger.warn('[multiuser] Failed to list catalog models:', err);
+          return [];
+        }
+      },
+    });
+
+    const offReq = webCtx.on('webserver/request', middleware);
+    webCtx.effect(() => offReq, 'dsh-plugin-multiuser: webserver request gate');
+    hookChecks.webRequestGate = true;
+
+    const offUpgrade = webCtx.on('webserver/upgrade', async (req, socket, _head, peer, next) => {
+      const auth = authenticateRequestUser(req, repo, config.cookieName, sessionKeyInfo.key);
+      if (!auth) {
+        socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+      if (peer) {
+        registry.attachSocket(peer, socket);
+      }
+      await next();
+    });
+    webCtx.effect(() => offUpgrade, 'dsh-plugin-multiuser: webserver upgrade tracker');
+
+    const offInject = webCtx.on('webserver/index-inject', (table: DshIndexInjection[], peer: DshPeerScope) => {
+      const snapshot = buildSnapshotForPeer(peer, repo, config, ldapService.isEnabled());
+      table.push({
+        kind: 'global',
+        name: '__DSH_MULTIUSER__',
+        value: snapshot,
+      });
+    });
+    webCtx.effect(() => offInject, 'dsh-plugin-multiuser: index inject');
+  });
+
+  // ---- 6. Agent Runtime Guard (`agent/created` + `session/created` + Token Meter) ----
+  const offSessionCreated = ctx.on(
+    'session/created',
+    (session: { id?: string; header?: { cwd?: string }; meta?: { cwd?: string } }) => {
+      const sid = session?.id;
+      const cwd = session?.header?.cwd ?? session?.meta?.cwd;
+      if (!sid || !cwd) return;
+      const claimedBy = workspaceService.claimSessionIfOwnedByCwd(sid, cwd);
+      if (claimedBy) {
+        invalidateUserAccess(claimedBy);
+      }
+    },
+    { prepend: true },
+  );
+  ctx.effect(() => offSessionCreated, 'dsh-plugin-multiuser: session acl auto-claim');
+
+  const offAgent = ctx.on(
+    'agent/created',
+    async (payload) => {
+      const target = 'agent' in payload ? payload.agent : payload;
+      await applyAgentGuard(target, {
+        repo,
+        sandboxEnabled: config.sandboxEnabled,
+        config,
+        resolveOwnerByCwd: (cwd) => workspaceService.findUserIdByCwd(cwd),
+        onSessionClaimed: (userId) => invalidateUserAccess(userId),
+        onBindSandbox: async (targetAgent, userId) => {
+          if (!execHostProvider) return;
+          const sid = targetAgent.sessionId ?? targetAgent.id ?? targetAgent.session?.id;
+          if (!sid) return;
+          try {
+            const handle = execHostProvider.handleForUser(userId);
+            const agentExecHosts =
+              typeof targetAgent.ctx?.get === 'function'
+                ? targetAgent.ctx.get<{ bind?(sessionId: string, handle: unknown): void }>('toolExecHosts')
+                : undefined;
+            const toolExecHosts =
+              agentExecHosts ??
+              ctx.get<{ bind?(sessionId: string, handle: unknown): void }>('toolExecHosts');
+            if (typeof toolExecHosts?.bind === 'function') {
+              toolExecHosts.bind(sid, handle);
+            }
+          } catch (err) {
+            ctx.logger.warn(`[multiuser] Failed to bind sandbox exec host for session "${sid}":`, err);
+          }
+        },
+      });
+    },
+    { prepend: true },
+  );
+  ctx.effect(() => offAgent, 'dsh-plugin-multiuser: agent guard');
+  hookChecks.agentGuard = true;
+
+  // Automatic LLM Token Usage Attribution (deduplicated across step events)
+  const recordedStepKeys = new Set<string>();
+  const recordAgentStepUsage = (agentOrPayload: unknown, stepPayload?: unknown): void => {
+    try {
+      const agentObj =
+        agentOrPayload && typeof agentOrPayload === 'object' && 'agent' in (agentOrPayload as Record<string, unknown>)
+          ? ((agentOrPayload as { agent?: Record<string, unknown> }).agent ?? (agentOrPayload as Record<string, unknown>))
+          : (agentOrPayload as Record<string, unknown> | undefined);
+      const stepObj =
+        stepPayload ??
+        (agentOrPayload && typeof agentOrPayload === 'object' && 'step' in (agentOrPayload as Record<string, unknown>)
+          ? (agentOrPayload as { step?: unknown }).step
+          : agentOrPayload);
+      const usage = extractUsageTokens(stepObj);
+      if (!usage) return;
+
+      const sid = String(
+        agentObj?.sessionId ??
+          agentObj?.id ??
+          (agentObj?.session as { id?: string } | undefined)?.id ??
+          (stepObj as { sessionId?: string } | undefined)?.sessionId ??
+          '',
+      ).trim();
+      if (!sid) return;
+      const ownerId = repo.getSessionOwner(sid);
+      if (!ownerId) return;
+
+      const stepId = String(
+        (stepObj as { id?: string; stepId?: string; messageId?: string } | undefined)?.id ??
+          (stepObj as { stepId?: string } | undefined)?.stepId ??
+          (stepObj as { messageId?: string } | undefined)?.messageId ??
+          '',
+      ).trim();
+      if (stepId) {
+        const key = `${sid}:${stepId}`;
+        if (recordedStepKeys.has(key)) return;
+        if (recordedStepKeys.size > 4096) recordedStepKeys.clear();
+        recordedStepKeys.add(key);
+      }
+
+      quotaGuard.record(ownerId, usage.promptTokens, usage.completionTokens);
+    } catch {
+      // Never disrupt agent execution on telemetry error
+    }
+  };
+
+  const offStep = ctx.on('agent/step', recordAgentStepUsage);
+  const offPostStep = ctx.on('agent/post-step', recordAgentStepUsage);
+  ctx.effect(() => () => {
+    offStep();
+    offPostStep();
+  }, 'dsh-plugin-multiuser: token meter');
+
+  // ---- 6.5 Real Tool Execution Sandbox Interceptor (`tools/pre-execute` + `tools/execute`) ----
+  const toolGuards = createSandboxToolGuards({
+    repo,
+    config,
+    orchestrator,
+    sandboxResolver,
+    execHostProvider,
+    resolveOwnerByCwd: (cwd) => workspaceService.findUserIdByCwd(cwd),
+  });
+  const offPreTool = ctx.on('tools/pre-execute', toolGuards.preExecute, { prepend: true });
+  const offExecTool = ctx.on('tools/execute', toolGuards.aroundExecute, { prepend: true });
+  ctx.effect(() => offPreTool, 'dsh-plugin-multiuser: tools pre-execute guard');
+  ctx.effect(() => offExecTool, 'dsh-plugin-multiuser: tools execute sandbox redirect');
+
+  // ---- 7. Fail-Closed Startup Self-Check ----
+  if (config.failClosed) {
+    const failed = Object.entries(hookChecks)
+      .filter(([key, ok]) => !ok && key !== 'webRequestGate' && key !== 'rpcGuard')
+      .map(([key]) => key);
+    if (failed.length > 0) {
+      throw new Error(`[multiuser] FAIL-CLOSED startup self-check failed for hooks: ${failed.join(', ')}`);
+    }
+  }
+
+  const activeSandboxLabel = !config.sandboxEnabled
+    ? 'disabled-phase1'
+    : (sandboxResolver?.getCachedName() ?? `${config.sandboxProvider}:unavailable(fail-closed)`);
+
+  ctx.logger.info(
+    `[multiuser] v0.2 Initialized (sandbox=${activeSandboxLabel}, ldap=${ldapService.isEnabled()}, failClosed=${config.failClosed}, db=${config.dbPath})`,
+  );
+}
+
+export default { name, inject, apply };

@@ -1,0 +1,75 @@
+{
+  "name": "dsh-plugin-multiuser",
+  "version": "0.2.0",
+  "description": "DeepSeek Harness 企业级多用户认证（本地 + LDAP/AD）、角色权限组 RBAC 与 Linux 原生轻量沙箱编排插件",
+  "type": "module",
+  "license": "MIT",
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "multiuser",
+    "ldap",
+    "active-directory",
+    "rbac",
+    "role-groups",
+    "authentication",
+    "sandbox",
+    "bubblewrap",
+    "bwrap",
+    "landlock",
+    "podman",
+    "docker"
+  ],
+  "engines": {
+    "node": ">=22.5.0",
+    "dsh": ">=0.3.0-alpha.1"
+  },
+  "main": "./dist/host/index.js",
+  "types": "./dist/host/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/host/index.d.ts",
+      "default": "./dist/host/index.js"
+    },
+    "./client": {
+      "types": "./dist/client/index.d.ts",
+      "default": "./dist/client.bundle.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "cordis.patch.yml",
+    "docker",
+    "src/host/db/schema.sql",
+    "README.md",
+    ".env.example"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json && node scripts/copy-assets.mjs && node scripts/build-client.mjs",
+    "prepack": "npm run build",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "npm run build && node --test dist/test/*.test.js",
+    "clean": "rm -rf dist"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web"
+    },
+    "compatibility": {
+      "dsh": ">=0.3.0-alpha.1",
+      "dshReleases": {
+        "0.3.0-rc.4": "compatible",
+        "0.3.0-rc.5": "compatible"
+      }
+    }
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.7.0"
+  }
+}
