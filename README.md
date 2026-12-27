@@ -35,26 +35,34 @@ DeepSeek Harness（DSH）企业级多用户身份认证（本地 + LDAP / Active
 
 ---
 
-## 本地构建、测试与在 DSH 中验证
+## 安装与验证
 
-### 1. 本地编译与自动化测试
+### 方式一：从 GitHub 直接安装到 DeepSeek Harness
 
 ```bash
-cd /Users/kiki/.gemini/antigravity/scratch/dsh-plugin-multiuser-v2
+dsh plugin --profile web add github:wysome5-gif/dsh-plugin-multiuser-v2
+```
+
+### 方式二：本地源码编译与测试
+
+```bash
+git clone https://github.com/wysome5-gif/dsh-plugin-multiuser-v2.git
+cd dsh-plugin-multiuser-v2
+npm install
 npm run build
 npm test
 ```
 
-### 2. 挂载到本机 DeepSeek Harness 验证
+### 挂载本地目录到 DeepSeek Harness 验证
 
-若之前已挂载过旧版 `dsh-plugin-multiuser`，可先移除旧路径再挂载当前 `v2` 目录：
+若之前已挂载过旧版 `dsh-plugin-multiuser`，可先移除旧路径再挂载当前目录：
 
 ```bash
 # 如已安装旧版，先移除（未安装可跳过）
 dsh plugin --profile web remove dsh-plugin-multiuser || true
 
 # 挂载本地重构版 v0.2.0
-dsh plugin --profile web add /Users/kiki/.gemini/antigravity/scratch/dsh-plugin-multiuser-v2
+dsh plugin --profile web add "$(pwd)"
 ```
 
 启动本地 Web 服务验证（macOS 本机开发调试沙箱命令执行可加 `ALLOW_UNSAFE_LOCAL_EXEC=true`，Linux 生产环境安装 `bubblewrap` 后保持 `false` 即可）：

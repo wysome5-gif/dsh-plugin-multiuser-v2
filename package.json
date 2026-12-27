@@ -4,6 +4,10 @@
   "description": "DeepSeek Harness 企业级多用户认证（本地 + LDAP/AD）、角色权限组 RBAC 与 Linux 原生轻量沙箱编排插件",
   "type": "module",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/wysome5-gif/dsh-plugin-multiuser-v2.git"
+  },
   "keywords": [
     "deepseek-harness",
     "dsh",
