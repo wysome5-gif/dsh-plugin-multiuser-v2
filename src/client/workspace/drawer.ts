@@ -42,7 +42,7 @@ export function openWorkspaceDrawer(options: { onOpenAdmin?: () => void } = {}):
 
   let currentSubPath = '';
 
-  const backdrop = el('div', { className: 'dsh-mu-root dsh-mu-drawer-backdrop' });
+  const backdrop = el('div', { className: 'dsh-mu-root dsh-mu-drawer-backdrop dsh-mu-drawer-left' });
   backdrop.id = 'dsh-mu-workspace-drawer';
 
   const drawer = el('div', { className: 'dsh-mu-drawer' });

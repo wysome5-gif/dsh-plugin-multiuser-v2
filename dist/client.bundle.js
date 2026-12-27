@@ -2438,7 +2438,6 @@
         const drawer_js_1 = require("./workspace/drawer.js");
         Object.defineProperty(exports, "openWorkspaceDrawer", { enumerable: true, get: function () { return drawer_js_1.openWorkspaceDrawer; } });
         exports.name = 'dsh-plugin-multiuser-client';
-        const DOCK_POS_KEY = 'dsh_mu_dock_pos_v2';
         function readSnapshot() {
             const globalObj = globalThis;
             return globalObj.__DSH_MULTIUSER__;
@@ -2478,6 +2477,8 @@
             const style = document.createElement('style');
             style.id = 'dsh-mu-projection-style';
             style.textContent = `
+            [data-plugin*="ui-plugin-manager"],
+            [data-plugin*="ui-plugin-market"],
             [data-plugin-id="ui-plugin-manager"],
             [data-plugin-id="ui-plugin-market"],
             [data-settings-section="models"],
@@ -2494,140 +2495,193 @@
             document.head.appendChild(style);
             return style;
         }
+        function makeSvgIcon(pathD, size = 14) {
+            const ns = 'http://www.w3.org/2000/svg';
+            const svg = document.createElementNS(ns, 'svg');
+            svg.setAttribute('width', String(size));
+            svg.setAttribute('height', String(size));
+            svg.setAttribute('viewBox', '0 0 24 24');
+            svg.setAttribute('fill', 'none');
+            svg.setAttribute('stroke', 'currentColor');
+            svg.setAttribute('stroke-width', '2');
+            svg.setAttribute('stroke-linecap', 'round');
+            svg.setAttribute('stroke-linejoin', 'round');
+            svg.style.flexShrink = '0';
+            const p = document.createElementNS(ns, 'path');
+            p.setAttribute('d', pathD);
+            svg.appendChild(p);
+            return svg;
+        }
         /**
-         * Mount non-intrusive, draggable, collapsible floating User Status Dock.
-         * Defaults to bottom-right (`bottom: 16px; right: 16px`) so it never obscures
-         * DSH's top-right toolbar buttons, and remembers user-dragged position.
+         * Locate DeepSeek Harness's native left-sidebar bottom container (`.footArea` inside `SidebarRoot`).
+         * Verified against `@deepseek-ai/dsh-client-ui-sidebar/src/client/SidebarRoot.tsx`:
+         * `<div class="footArea"><div class="footerActions"><div data-slot="sidebar.footer.action">...</div></div><div class="settingsArea"><div data-slot="sidebar.settings">...</div></div></div>`
          */
-        function mountUserDock(snapshot) {
+        function findDshSidebarFooterHost() {
+            const settingsSlot = document.querySelector('[data-slot="sidebar.settings"]');
+            if (settingsSlot?.parentElement?.parentElement) {
+                const footArea = settingsSlot.parentElement.parentElement;
+                const sidebarRoot = footArea.parentElement ?? footArea;
+                return { footArea, sidebarRoot };
+            }
+            const footerActionSlot = document.querySelector('[data-slot="sidebar.footer.action"]');
+            if (footerActionSlot?.parentElement?.parentElement) {
+                const footArea = footerActionSlot.parentElement.parentElement;
+                const sidebarRoot = footArea.parentElement ?? footArea;
+                return { footArea, sidebarRoot };
+            }
+            const sidebarSlot = document.querySelector('[data-slot="sidebar"]');
+            const sidebarRoot = sidebarSlot?.firstElementChild;
+            if (sidebarRoot && sidebarRoot.lastElementChild instanceof HTMLElement) {
+                return { footArea: sidebarRoot.lastElementChild, sidebarRoot };
+            }
+            return null;
+        }
+        /**
+         * Mount the Account & Taskbar widget embedded natively at the bottom of DSH's left sidebar
+         * (right below the Settings trigger inside `.footArea`).
+         * Automatically adapts to DSH's collapsed 56px icon rail and survives React re-mounts.
+         */
+        function mountSidebarUserFooter(snapshot) {
             (0, theme_js_1.ensureDesignSystemStyles)();
             const existing = document.getElementById('dsh-mu-user-bar');
             if (existing)
                 existing.remove();
-            const dock = (0, theme_js_1.el)('div', { className: 'dsh-mu-root dsh-mu-dock' });
-            dock.id = 'dsh-mu-user-bar';
-            // Restore saved position or default safely to bottom-right
-            let savedPos = { bottom: 16, right: 16 };
-            try {
-                const raw = window.localStorage.getItem(DOCK_POS_KEY);
-                if (raw) {
-                    const parsed = JSON.parse(raw);
-                    if (typeof parsed.bottom === 'number' && typeof parsed.right === 'number') {
-                        savedPos = {
-                            bottom: Math.max(8, Math.min(window.innerHeight - 52, parsed.bottom)),
-                            right: Math.max(8, Math.min(window.innerWidth - 120, parsed.right)),
-                        };
-                    }
-                }
-            }
-            catch {
-                // ignore storage blocked
-            }
-            dock.style.bottom = `${savedPos.bottom ?? 16}px`;
-            dock.style.right = `${savedPos.right ?? 16}px`;
-            // Avatar handle (drag handle + collapse/expand click)
-            const initial = (snapshot.displayName || snapshot.username || 'U').trim().charAt(0).toUpperCase();
-            const avatar = (0, theme_js_1.el)('button', {
-                style: 'width:26px;height:26px;border-radius:999px;border:none;background:linear-gradient(135deg,#3b82f6,#1d4ed8);color:#fff;font-size:12px;font-weight:700;cursor:grab;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;',
-                text: initial,
-                title: '拖拽可移动位置 · 点击展开/收起',
-            });
-            avatar.type = 'button';
-            const contentWrap = (0, theme_js_1.el)('div', {
-                style: 'display:inline-flex;align-items:center;gap:6px;',
-            });
-            const nameSpan = (0, theme_js_1.el)('span', {
-                style: 'font-weight:600;padding:0 2px;max-width:130px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;',
-                text: snapshot.displayName || snapshot.username,
-            });
-            contentWrap.appendChild(nameSpan);
-            const roleTag = (0, theme_js_1.el)('span', {
-                style: `font-size:10.5px;padding:1.5px 6px;border-radius:999px;background:${snapshot.role === 'admin' ? 'rgba(59,130,246,0.28)' : 'rgba(16,185,129,0.24)'};color:${snapshot.role === 'admin' ? '#93c5fd' : '#6ee7b7'};font-weight:600;`,
-                text: snapshot.role === 'admin'
-                    ? '管理员'
-                    : snapshot.authSource === 'ldap'
-                        ? 'LDAP'
-                        : (snapshot.groupName ?? '沙箱成员'),
-            });
-            contentWrap.appendChild(roleTag);
-            const wsBtn = (0, theme_js_1.el)('button', { className: 'dsh-mu-dock-btn', text: '工作台' });
-            wsBtn.type = 'button';
-            wsBtn.addEventListener('click', () => (0, drawer_js_1.openWorkspaceDrawer)({
+            const footer = (0, theme_js_1.el)('div', { className: 'dsh-mu-root dsh-mu-sidebar-footer' });
+            footer.id = 'dsh-mu-user-bar';
+            const openMyWorkspace = () => (0, drawer_js_1.openWorkspaceDrawer)({
                 onOpenAdmin: snapshot.uiFlags.showAdminPanel ? () => (0, panel_js_1.openAdminPanel)() : undefined,
-            }));
-            contentWrap.appendChild(wsBtn);
-            if (snapshot.uiFlags.showAdminPanel) {
-                const adminBtn = (0, theme_js_1.el)('button', {
-                    className: 'dsh-mu-dock-btn dsh-mu-dock-btn-accent',
-                    text: '控制台',
-                    title: '打开企业多用户与权限控制台 (Alt+Shift+M)',
-                });
-                adminBtn.type = 'button';
-                adminBtn.addEventListener('click', () => (0, panel_js_1.openAdminPanel)());
-                contentWrap.appendChild(adminBtn);
-            }
-            const outBtn = (0, theme_js_1.el)('button', { className: 'dsh-mu-dock-btn', text: '退出' });
-            outBtn.type = 'button';
-            outBtn.addEventListener('click', async () => {
+            });
+            // ---- Row 1: User Avatar + Name + Role Pill + Quick Logout Icon ----
+            const profileRow = (0, theme_js_1.el)('div', { className: 'dsh-mu-sb-profile-row' });
+            const displayTitle = snapshot.displayName || snapshot.username;
+            const roleLabel = snapshot.role === 'admin'
+                ? '管理员'
+                : snapshot.authSource === 'ldap'
+                    ? 'LDAP'
+                    : (snapshot.groupName ?? '成员');
+            const profileBtn = (0, theme_js_1.el)('button', {
+                className: 'dsh-mu-sb-profile-btn',
+                title: `${displayTitle} (@${snapshot.username}) · 点击打开个人工作台`,
+            });
+            profileBtn.type = 'button';
+            profileBtn.addEventListener('click', openMyWorkspace);
+            const initial = (displayTitle || 'U').trim().charAt(0).toUpperCase();
+            const avatar = (0, theme_js_1.el)('span', { className: 'dsh-mu-sb-avatar', text: initial });
+            const meta = (0, theme_js_1.el)('span', { className: 'dsh-mu-sb-meta' });
+            const nameEl = (0, theme_js_1.el)('span', { className: 'dsh-mu-sb-name', text: displayTitle });
+            const tagEl = (0, theme_js_1.el)('span', {
+                className: `dsh-mu-sb-tag${snapshot.role === 'admin' ? '' : ' member'}`,
+                text: roleLabel,
+            });
+            meta.append(nameEl, tagEl);
+            profileBtn.append(avatar, meta);
+            const logoutIconBtn = (0, theme_js_1.el)('button', {
+                className: 'dsh-mu-sb-icon-btn',
+                title: '退出登录',
+            });
+            logoutIconBtn.type = 'button';
+            logoutIconBtn.setAttribute('aria-label', '退出登录');
+            logoutIconBtn.appendChild(makeSvgIcon('M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4 M16 17l5-5-5-5 M21 12H9', 15));
+            logoutIconBtn.addEventListener('click', async () => {
                 await fetch('/auth/logout', { method: 'POST', credentials: 'same-origin' }).catch(() => { });
                 window.location.assign('/auth/login');
             });
-            contentWrap.appendChild(outBtn);
-            // Drag & Collapse interactions
-            let collapsed = false;
-            let dragging = false;
-            let moved = false;
-            let startX = 0;
-            let startY = 0;
-            let origRight = savedPos.right ?? 16;
-            let origBottom = savedPos.bottom ?? 16;
-            avatar.addEventListener('pointerdown', (ev) => {
-                dragging = true;
-                moved = false;
-                startX = ev.clientX;
-                startY = ev.clientY;
-                origRight = Number.parseFloat(dock.style.right) || 16;
-                origBottom = Number.parseFloat(dock.style.bottom) || 16;
-                avatar.setPointerCapture(ev.pointerId);
+            profileRow.append(profileBtn, logoutIconBtn);
+            // ---- Row 2: Embedded Quick Action Buttons inside Left Sidebar ----
+            const actionsRow = (0, theme_js_1.el)('div', { className: 'dsh-mu-sb-actions' });
+            const wsBtn = (0, theme_js_1.el)('button', {
+                className: 'dsh-mu-sb-action-btn',
+                title: '查看个人配额、沙箱磁盘与工作区文件',
             });
-            avatar.addEventListener('pointermove', (ev) => {
-                if (!dragging)
-                    return;
-                const dx = ev.clientX - startX;
-                const dy = ev.clientY - startY;
-                if (Math.abs(dx) > 4 || Math.abs(dy) > 4)
-                    moved = true;
-                if (!moved)
-                    return;
-                const nextRight = Math.max(8, Math.min(window.innerWidth - 60, origRight - dx));
-                const nextBottom = Math.max(8, Math.min(window.innerHeight - 44, origBottom - dy));
-                dock.style.right = `${nextRight}px`;
-                dock.style.bottom = `${nextBottom}px`;
-            });
-            avatar.addEventListener('pointerup', (ev) => {
-                if (!dragging)
-                    return;
-                dragging = false;
-                avatar.releasePointerCapture(ev.pointerId);
-                if (moved) {
-                    try {
-                        window.localStorage.setItem(DOCK_POS_KEY, JSON.stringify({
-                            right: Number.parseFloat(dock.style.right) || 16,
-                            bottom: Number.parseFloat(dock.style.bottom) || 16,
-                        }));
-                    }
-                    catch {
-                        // ignore
-                    }
+            wsBtn.type = 'button';
+            wsBtn.append(makeSvgIcon('M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z', 13), (0, theme_js_1.el)('span', { text: '工作台' }));
+            wsBtn.addEventListener('click', openMyWorkspace);
+            actionsRow.appendChild(wsBtn);
+            if (snapshot.uiFlags.showAdminPanel) {
+                const adminBtn = (0, theme_js_1.el)('button', {
+                    className: 'dsh-mu-sb-action-btn primary',
+                    title: '打开企业账号、权限组、LDAP 与沙箱控制台 (Alt+Shift+M)',
+                });
+                adminBtn.type = 'button';
+                adminBtn.append(makeSvgIcon('M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z', 13), (0, theme_js_1.el)('span', { text: '控制台' }));
+                adminBtn.addEventListener('click', () => (0, panel_js_1.openAdminPanel)());
+                actionsRow.appendChild(adminBtn);
+            }
+            else if (snapshot.authSource !== 'ldap') {
+                const pwBtn = (0, theme_js_1.el)('button', {
+                    className: 'dsh-mu-sb-action-btn',
+                    title: '修改登录密码',
+                });
+                pwBtn.type = 'button';
+                pwBtn.append(makeSvgIcon('M12 17v2 M7 11V7a5 5 0 0 1 10 0v4 M5 11h14a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2z', 13), (0, theme_js_1.el)('span', { text: '改密' }));
+                pwBtn.addEventListener('click', () => (0, password_modal_js_1.openPasswordModal)());
+                actionsRow.appendChild(pwBtn);
+            }
+            footer.append(profileRow, actionsRow);
+            // ---- Attach to DSH Left Sidebar `.footArea` & Observe Collapsed Rail Width ----
+            let observedRoot = null;
+            const updateRailState = (sidebarRoot) => {
+                const width = sidebarRoot.getBoundingClientRect().width;
+                const isCollapsedClass = Array.from(sidebarRoot.classList).some((c) => /collapsed/i.test(c));
+                const isRail = isCollapsedClass || (width > 0 && width <= 92);
+                if (isRail) {
+                    footer.setAttribute('data-rail', 'true');
                 }
                 else {
-                    collapsed = !collapsed;
-                    contentWrap.style.display = collapsed ? 'none' : 'inline-flex';
+                    footer.removeAttribute('data-rail');
                 }
-            });
-            dock.append(avatar, contentWrap);
-            document.body.appendChild(dock);
-            return dock;
+            };
+            const resizeObserver = typeof ResizeObserver !== 'undefined'
+                ? new ResizeObserver((entries) => {
+                    for (const ent of entries) {
+                        if (ent.target instanceof HTMLElement) {
+                            updateRailState(ent.target);
+                        }
+                    }
+                })
+                : null;
+            const ensureAttached = () => {
+                const found = findDshSidebarFooterHost();
+                if (found) {
+                    footer.classList.remove('dsh-mu-fallback-fixed');
+                    if (footer.parentElement !== found.footArea) {
+                        found.footArea.appendChild(footer);
+                    }
+                    if (observedRoot !== found.sidebarRoot) {
+                        if (observedRoot)
+                            resizeObserver?.unobserve(observedRoot);
+                        observedRoot = found.sidebarRoot;
+                        resizeObserver?.observe(observedRoot);
+                    }
+                    updateRailState(found.sidebarRoot);
+                }
+                else if (!footer.parentElement) {
+                    // Temporary bottom-left fallback before React mounts `SidebarRoot`
+                    footer.classList.add('dsh-mu-fallback-fixed');
+                    footer.removeAttribute('data-rail');
+                    document.body.appendChild(footer);
+                }
+            };
+            ensureAttached();
+            let rafScheduled = false;
+            const domObserver = typeof MutationObserver !== 'undefined'
+                ? new MutationObserver(() => {
+                    if (rafScheduled)
+                        return;
+                    rafScheduled = true;
+                    window.requestAnimationFrame(() => {
+                        rafScheduled = false;
+                        ensureAttached();
+                    });
+                })
+                : null;
+            domObserver?.observe(document.body, { childList: true, subtree: true });
+            return () => {
+                domObserver?.disconnect();
+                resizeObserver?.disconnect();
+                footer.remove();
+            };
         }
         function apply(ctx) {
             if (typeof window === 'undefined' || typeof document === 'undefined')
@@ -2639,7 +2693,7 @@
                     return;
                 cleanup?.();
                 const styleEl = injectProjectionStyles(snapshot);
-                const dockEl = mountUserDock(snapshot);
+                const unmountFooter = mountSidebarUserFooter(snapshot);
                 const onKeyDown = (ev) => {
                     if (snapshot.uiFlags.showAdminPanel && ev.altKey && ev.shiftKey && ev.code === 'KeyM') {
                         ev.preventDefault();
@@ -2653,7 +2707,7 @@
                 cleanup = () => {
                     window.removeEventListener('keydown', onKeyDown);
                     styleEl?.remove();
-                    dockEl.remove();
+                    unmountFooter();
                 };
             };
             const boot = () => {
@@ -3115,6 +3169,9 @@
               justify-content: flex-end;
               color: var(--mu-text);
             }
+            .dsh-mu-drawer-backdrop.dsh-mu-drawer-left {
+              justify-content: flex-start;
+            }
             .dsh-mu-drawer {
               width: min(460px, 94vw);
               height: 100%;
@@ -3124,6 +3181,10 @@
               flex-direction: column;
               box-shadow: var(--mu-shadow);
             }
+            .dsh-mu-drawer-left .dsh-mu-drawer {
+              border-left: none;
+              border-right: 1px solid var(--mu-border);
+            }
             .dsh-mu-code {
               font-family: var(--mu-mono);
               font-size: 11px;
@@ -3132,42 +3193,180 @@
               background: var(--mu-surface-2);
               color: var(--mu-text-2);
             }
-            .dsh-mu-dock {
-              position: fixed;
-              z-index: 2147482000;
-              display: inline-flex;
-              align-items: center;
-              gap: 6px;
-              padding: 5px 8px 5px 6px;
-              border-radius: 999px;
-              background: rgba(15, 23, 42, 0.88);
-              border: 1px solid rgba(255, 255, 255, 0.14);
-              color: #f8fafc;
-              font-size: 12px;
-              box-shadow: 0 8px 24px rgba(15, 23, 42, 0.28);
-              backdrop-filter: blur(10px);
+
+            /* Native embedded footer card inside DeepSeek Harness left sidebar (.footArea) */
+            .dsh-mu-sidebar-footer {
+              width: 100%;
+              min-width: 0;
+              margin-top: 4px;
+              padding: 6px 3px 2px;
+              border-top: 1px solid var(--dsw-alias-divider-primary, var(--dsw-alias-border-subtle, rgba(148, 163, 184, 0.18)));
+              display: flex;
+              flex-direction: column;
+              gap: 5px;
+              color: var(--dsw-alias-label-primary, var(--mu-text));
               user-select: none;
             }
-            .dsh-mu-dock-btn {
-              padding: 3.5px 9px;
+            .dsh-mu-sidebar-footer.dsh-mu-fallback-fixed {
+              position: fixed;
+              left: 8px;
+              bottom: 8px;
+              z-index: 2147482000;
+              width: 236px;
+              padding: 8px;
+              border: 1px solid var(--mu-border);
+              border-radius: 12px;
+              background: var(--mu-surface);
+              box-shadow: 0 10px 28px rgba(15, 23, 42, 0.18);
+            }
+            .dsh-mu-sb-profile-row {
+              display: flex;
+              align-items: center;
+              justify-content: space-between;
+              gap: 6px;
+              min-width: 0;
+            }
+            .dsh-mu-sb-profile-btn {
+              flex: 1;
+              min-width: 0;
+              display: flex;
+              align-items: center;
+              gap: 8px;
+              padding: 5px 7px;
+              border: none;
+              border-radius: var(--dsw-radius-md, 10px);
+              background: transparent;
+              color: inherit;
+              text-align: left;
+              cursor: pointer;
+              transition: background-color 0.14s ease;
+            }
+            .dsh-mu-sb-profile-btn:hover {
+              background-color: var(--dsw-alias-interactive-bg-hover, rgba(148, 163, 184, 0.14));
+            }
+            .dsh-mu-sb-avatar {
+              width: 26px;
+              height: 26px;
               border-radius: 999px;
-              border: 1px solid rgba(255, 255, 255, 0.18);
-              background: rgba(255, 255, 255, 0.06);
-              color: #f8fafc;
-              font-size: 11.5px;
+              background: linear-gradient(135deg, #3b82f6, #1d4ed8);
+              color: #ffffff;
+              font-size: 12px;
+              font-weight: 700;
+              display: inline-flex;
+              align-items: center;
+              justify-content: center;
+              flex-shrink: 0;
+              box-shadow: 0 1px 3px rgba(29, 78, 216, 0.28);
+            }
+            .dsh-mu-sb-meta {
+              flex: 1;
+              min-width: 0;
+              display: flex;
+              align-items: center;
+              gap: 5px;
+            }
+            .dsh-mu-sb-name {
+              font-size: 13px;
+              font-weight: 600;
+              line-height: 18px;
+              overflow: hidden;
+              text-overflow: ellipsis;
+              white-space: nowrap;
+              color: var(--dsw-alias-label-primary, var(--mu-text));
+            }
+            .dsh-mu-sb-tag {
+              flex-shrink: 0;
+              font-size: 10px;
+              line-height: 15px;
+              padding: 1px 5px;
+              border-radius: 999px;
+              font-weight: 600;
+              background: var(--mu-primary-soft);
+              color: var(--mu-primary);
+            }
+            .dsh-mu-sb-tag.member {
+              background: var(--mu-success-soft);
+              color: var(--mu-success);
+            }
+            .dsh-mu-sb-icon-btn {
+              width: 28px;
+              height: 28px;
+              padding: 0;
+              border: none;
+              border-radius: var(--dsw-radius-sm, 8px);
+              background: transparent;
+              color: var(--dsw-alias-label-tertiary, var(--mu-muted));
+              display: inline-flex;
+              align-items: center;
+              justify-content: center;
+              cursor: pointer;
+              flex-shrink: 0;
+              transition: background-color 0.14s ease, color 0.14s ease;
+            }
+            .dsh-mu-sb-icon-btn:hover {
+              background-color: var(--dsw-alias-interactive-bg-hover, rgba(148, 163, 184, 0.14));
+              color: var(--mu-danger);
+            }
+            .dsh-mu-sb-actions {
+              display: grid;
+              grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
+              gap: 4px;
+              padding: 0 2px;
+            }
+            .dsh-mu-sb-action-btn {
+              display: inline-flex;
+              align-items: center;
+              justify-content: center;
+              gap: 5px;
+              min-height: 28px;
+              padding: 4px 8px;
+              border-radius: var(--dsw-radius-sm, 8px);
+              border: 1px solid var(--dsw-alias-divider-primary, var(--dsw-alias-border-subtle, rgba(148, 163, 184, 0.22)));
+              background: transparent;
+              color: var(--dsw-alias-label-primary, var(--mu-text));
+              font-size: 12px;
               font-weight: 500;
               cursor: pointer;
-              transition: background 0.14s ease;
+              white-space: nowrap;
+              overflow: hidden;
+              text-overflow: ellipsis;
+              transition: background-color 0.14s ease, border-color 0.14s ease;
             }
-            .dsh-mu-dock-btn:hover {
-              background: rgba(255, 255, 255, 0.18);
+            .dsh-mu-sb-action-btn:hover {
+              background-color: var(--dsw-alias-interactive-bg-hover, rgba(148, 163, 184, 0.14));
             }
-            .dsh-mu-dock-btn-accent {
-              background: rgba(37, 99, 235, 0.85);
-              border-color: rgba(96, 165, 250, 0.5);
+            .dsh-mu-sb-action-btn.primary {
+              background: var(--mu-primary-soft);
+              border-color: rgba(59, 130, 246, 0.28);
+              color: var(--mu-primary);
+              font-weight: 600;
             }
-            .dsh-mu-dock-btn-accent:hover {
-              background: rgba(37, 99, 235, 1);
+            .dsh-mu-sb-action-btn.primary:hover {
+              border-color: var(--mu-primary);
+            }
+
+            /* Collapsed 56px sidebar rail mode: matches DSH 36x36 rail icon button spec */
+            .dsh-mu-sidebar-footer[data-rail="true"] {
+              align-items: center;
+              padding: 6px 0 2px;
+              margin-top: 4px;
+            }
+            .dsh-mu-sidebar-footer[data-rail="true"] .dsh-mu-sb-meta,
+            .dsh-mu-sidebar-footer[data-rail="true"] .dsh-mu-sb-icon-btn,
+            .dsh-mu-sidebar-footer[data-rail="true"] .dsh-mu-sb-actions {
+              display: none !important;
+            }
+            .dsh-mu-sidebar-footer[data-rail="true"] .dsh-mu-sb-profile-row {
+              justify-content: center;
+              width: auto;
+            }
+            .dsh-mu-sidebar-footer[data-rail="true"] .dsh-mu-sb-profile-btn {
+              flex: none;
+              width: 36px;
+              height: 36px;
+              padding: 0;
+              justify-content: center;
+              border-radius: var(--dsw-radius-md, 10px);
             }
           `;
             document.head.appendChild(style);
@@ -3252,7 +3451,7 @@
             if (prev)
                 prev.remove();
             let currentSubPath = '';
-            const backdrop = (0, theme_js_1.el)('div', { className: 'dsh-mu-root dsh-mu-drawer-backdrop' });
+            const backdrop = (0, theme_js_1.el)('div', { className: 'dsh-mu-root dsh-mu-drawer-backdrop dsh-mu-drawer-left' });
             backdrop.id = 'dsh-mu-workspace-drawer';
             const drawer = (0, theme_js_1.el)('div', { className: 'dsh-mu-drawer' });
             const header = (0, theme_js_1.el)('div', {
