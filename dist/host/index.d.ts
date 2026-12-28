@@ -4,11 +4,10 @@ import type { DshContext } from './types/dsh-ambient.js';
 export declare const name = "dsh-plugin-multiuser";
 /**
  * Services required before mounting.
- * Only `'connection'` is injected directly because DSH 0.4.0-rc.1 renamed
- * `'connection.authentication'` to `'connection:authentication'`, while
- * `HostConnectionService` (`'connection'`) guarantees the authentication
- * sub-service is already available on `ctx.connection.authentication` in both
- * `0.3.x` and `0.4.x`.
+ * Cordis enforces explicit injection for associated sub-services (`connection.authentication`
+ * is normalized to `'connection:authentication'` via `normalizeServiceName`), so both
+ * `'connection'` and `'connection:authentication'` must be declared — matching
+ * `@deepseek-ai/dsh-host-authentication-token` on both `0.3.x` and `0.4.0-rc.1`.
  */
 export declare const inject: string[];
 /** Re-export core building blocks for programmatic testing and integration. */

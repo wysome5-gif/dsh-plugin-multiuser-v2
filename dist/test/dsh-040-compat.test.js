@@ -58,8 +58,8 @@ test('package.json declares DSH 0.4.0-rc.1 manifestVersion and compatibility', (
     assert.equal(pkg.dsh?.compatibility?.dshReleases?.['0.3.0-rc.4'], 'compatible');
     assert.equal(pkg.dsh?.compatibility?.dshReleases?.['0.3.0-rc.5'], 'compatible');
 });
-test('inject drops connection.authentication and apply works with DSH 0.4.0-rc.1 context & session/event token metering', async () => {
-    assert.deepEqual(inject, ['connection']);
+test('inject declares connection:authentication and apply works with DSH 0.4.0-rc.1 Cordis proxy & session/event token metering', async () => {
+    assert.deepEqual(inject, ['connection', 'connection:authentication']);
     assert.equal(inject.includes('connection.authentication'), false);
     const tmp = makeTempDir('dsh-040-apply-');
     const listeners = new Map();
@@ -74,6 +74,21 @@ test('inject drops connection.authentication and apply works with DSH 0.4.0-rc.1
             return { rejection: 401 };
         },
     };
+    // Simulate Cordis `createTraceable` trap: accessing `connection.authentication`
+    // throws unless `'connection:authentication'` is declared in `inject`.
+    const connectionProxy = {
+        get authentication() {
+            if (!inject.includes('connection:authentication')) {
+                throw new Error('cannot get property "connection:authentication" without inject');
+            }
+            return authService;
+        },
+        rpc: {
+            handle: () => async () => { },
+            intercept: () => async () => { },
+        },
+        createPeer: ({ principal }) => makeFakePeer(principal),
+    };
     const mockCtx = {
         logger: {
             info() { },
@@ -81,14 +96,7 @@ test('inject drops connection.authentication and apply works with DSH 0.4.0-rc.1
             error() { },
             debug() { },
         },
-        connection: {
-            authentication: authService,
-            rpc: {
-                handle: () => async () => { },
-                intercept: () => async () => { },
-            },
-            createPeer: ({ principal }) => makeFakePeer(principal),
-        },
+        connection: connectionProxy,
         'connection:authentication': authService,
         get(name) {
             if (name === 'connection')

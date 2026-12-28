@@ -3,7 +3,7 @@
 DeepSeek Harness（DSH `0.3.x` – `0.4.0-rc.1`）企业级多用户身份认证（本地 + LDAP / Active Directory）、角色权限组（RBAC Role Groups）与多用户轻量沙箱编排插件（Host + Client，零外部 npm 运行时依赖）。
 
 ## v0.3（DeepSeek Harness `0.4.0-rc.1` 兼容与安全加固）
-- **服务注入兼容修复**：适配 DSH `0.4.0-rc.1` 将 `connection.authentication` 重命名为 `connection:authentication` 的破坏性变更；主插件改为仅声明 `inject = ['connection']` 并自动兼容 `0.3.x` / `0.4.x` 认证服务解析。
+- **服务注入兼容修复**：适配 DSH `0.4.0-rc.1` 将 `connection.authentication` 重命名为 `connection:authentication` 的变更；主插件改为声明 `inject = ['connection', 'connection:authentication']`（匹配 DSH `0.4.0-rc.1` 的 Cordis 关联子服务注入规则），并通过 `ctx.connection.authentication` / `ctx.get(...)` 兼容 `0.3.x` 与 `0.4.x`。
 - **清单与兼容性预检**：在 `package.json` 中补齐 `dsh.manifestVersion: 1` 与 `0.4.0-rc.1` 兼容性声明，通过 DSH `0.4.0-rc.1` `evaluatePluginCompatibility` 预检。
 - **Token 用量自动归集升级**：新增 `session/event` 监听（适配 `assistant/message` 与 `assistant/attempt` 的 `data.usage` 及 `data.stream` 末条 usage 块），按 `inputTokens + cacheReadTokens + cacheWriteTokens` 与 `outputTokens` 无重复计量（同时保留 `0.3.x` 的 `agent/step` / `agent/post-step` 兼容）。
 - **DSH `0.4.0-rc.1` RBAC 与路径越权加固**：
