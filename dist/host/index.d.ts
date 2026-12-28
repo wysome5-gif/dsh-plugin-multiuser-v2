@@ -2,7 +2,14 @@ import type { MultiuserPluginConfig } from '../shared/types.js';
 import type { DshContext } from './types/dsh-ambient.js';
 /** Stable DSH plugin name. */
 export declare const name = "dsh-plugin-multiuser";
-/** Services required before mounting. */
+/**
+ * Services required before mounting.
+ * Only `'connection'` is injected directly because DSH 0.4.0-rc.1 renamed
+ * `'connection.authentication'` to `'connection:authentication'`, while
+ * `HostConnectionService` (`'connection'`) guarantees the authentication
+ * sub-service is already available on `ctx.connection.authentication` in both
+ * `0.3.x` and `0.4.x`.
+ */
 export declare const inject: string[];
 /** Re-export core building blocks for programmatic testing and integration. */
 export { resolveConfig, resolveLdapDefaults } from './config.js';
@@ -18,7 +25,7 @@ export { LoginRateLimiter } from './auth/rate-limit.js';
 export { ActiveSessionRegistry } from './auth/session-registry.js';
 export { createMultiuserAuthProvider, parseCookie, buildSessionCookie } from './auth/provider.js';
 export { createHttpMiddleware, sanitizeUploadFilename } from './auth/routes.js';
-export { createMultiuserRemoteAccessPolicy } from './guard/rbac-policy.js';
+export { createMultiuserRemoteAccessPolicy, validateWorkspaceFileRpcArgs, } from './guard/rbac-policy.js';
 export { evaluateRpcAccess, redactSecrets, filterModelCatalogForUser, filterSessionsForUser, shouldInterceptRpcEndpoint, } from './guard/rpc-guard.js';
 export { applyAgentGuard, evaluateToolPermission, clampSandboxModeForUser, DEFAULT_BASE_PLUGIN_GRANTS, ensureDefaultPluginGrants, } from './guard/agent-guard.js';
 export { QuotaGuard } from './guard/quota-guard.js';
@@ -39,6 +46,10 @@ export { classifyPluginRisk, isHardBlockedPlugin, normalizePluginId, resolvePres
 export { BUILTIN_PLUGIN_CATALOG, lookupBuiltinPluginMeta, } from './guard/builtin-plugin-catalog.js';
 export { resolveLocalizedText, humanizePluginId, stripIncludePrefix, } from '../shared/localize.js';
 export { UserWorkspaceService, defaultCloudWorkspaceTitle } from './guard/workspace-service.js';
+export declare function extractUsageTokens(payload: unknown): {
+    promptTokens: number;
+    completionTokens: number;
+} | null;
 /**
  * Main DSH Host Plugin entry point (`v0.2`).
  */

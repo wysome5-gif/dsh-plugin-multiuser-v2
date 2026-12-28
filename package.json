@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-multiuser",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "DeepSeek Harness 企业级多用户认证（本地 + LDAP/AD）、角色权限组 RBAC 与 Linux 原生轻量沙箱编排插件",
   "type": "module",
   "license": "MIT",
@@ -58,6 +58,7 @@
     "clean": "rm -rf dist"
   },
   "dsh": {
+    "manifestVersion": 1,
     "bundle": {
       "patch": "./cordis.patch.yml"
     },
@@ -68,7 +69,8 @@
       "dsh": ">=0.3.0-alpha.1",
       "dshReleases": {
         "0.3.0-rc.4": "compatible",
-        "0.3.0-rc.5": "compatible"
+        "0.3.0-rc.5": "compatible",
+        "0.4.0-rc.1": "compatible"
       }
     }
   },

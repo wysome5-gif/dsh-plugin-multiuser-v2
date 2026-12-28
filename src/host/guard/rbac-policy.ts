@@ -1,7 +1,10 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import type { MultiuserRepository } from '../db/repository.js';
 import { isUserCurrentlyActive } from '../db/repository.js';
 import type {
   DshRemoteAccessBinding,
+  DshRemoteAccessDecision,
   DshRemoteAccessPolicy,
   DshRemoteAccessRequest,
   DshRemoteAccessRole,
@@ -31,6 +34,22 @@ export const BLOCKED_NAMESPACES_FOR_USER: readonly string[] = Object.freeze([
   'credentials',
   'desktopFiles',
   'directoryPicker',
+  // DSH 0.4.0-rc.1 host-bypass / admin-only namespaces
+  'terminal',
+  'connectors',
+  'connectorAccounts',
+  'remoteConnection',
+  'execHostOption',
+  'deviceHub',
+  'schedule',
+  'cuaAccess',
+  'dynamicCordisRunner',
+  'liveshareShares',
+  'forgePanel',
+  'worktreeUi',
+  'imConnector',
+  'deepseekChatImport',
+  'pluginRegistryProbe',
 ]);
 
 /** Specific RPC actions forbidden for regular users even inside otherwise allowed namespaces. */
@@ -51,6 +70,7 @@ export const BLOCKED_ACTIONS_FOR_USER: ReadonlySet<string> = new Set([
   'models/setKey',
   'models/addProvider',
   'models/removeProvider',
+  'permissionPresets/set',
   'permissionPresets/setPreset',
   'execHosts/selectLocal',
   'execHosts/switch',
@@ -58,12 +78,30 @@ export const BLOCKED_ACTIONS_FOR_USER: ReadonlySet<string> = new Set([
   'execHosts/delete',
   'execHostOption/setSelection',
   'execHostOption/clearSelection',
+  // DSH 0.4.0-rc.1 workspace & host preference protections
+  'workspace/create',
+  'workspace/delete',
+  'workspace/rename',
+  'workspace/initializeDefault',
+  'workspace/updateEnvironment',
+  'workspace/checkResources',
+  'workspace/insertBefore',
+  'account/startSignIn',
+  'account/cancelSignIn',
+  'account/signOut',
+  'account/getBalance',
+  'account/getNotifications',
+  'account/getNotificationContent',
+  'account/reportNotificationEvent',
+  'agentPresets/select',
+  'agentTeams/setEnabled',
+  'speech/configure',
+  'readAloud/configure',
 ]);
 
 /**
- * Verified baseline global actions required for DSH 0.3.0-rc.4 Web UI to boot
- * cleanly for regular (`dsh-user`) peers (verified directly against every
- * `@Remote` declaration in DSH 0.3.0-rc.4).
+ * Verified baseline global actions required for DSH 0.3.x – 0.4.0-rc.1 Web UI
+ * to boot cleanly for regular (`dsh-user`) peers.
  */
 export const GLOBAL_USER_ACTIONS: readonly string[] = Object.freeze([
   'remoteAccess/follow',
@@ -79,11 +117,13 @@ export const GLOBAL_USER_ACTIONS: readonly string[] = Object.freeze([
   'agentPresets/list',
   'agentPresets/read',
   'agentPresets/composed',
+  'agentPresets/label',
   'permissionPresets/catalog',
   'session/modelCatalog',
   'session/control',
   'session/list',
   'session/search',
+  'session/searchStream',
   'session/create',
   'sessionStatus/follow',
   'sessionStatus/mark',
@@ -93,13 +133,27 @@ export const GLOBAL_USER_ACTIONS: readonly string[] = Object.freeze([
   'workspace/follow',
   'pluginEvents/follow',
   'event:llm/models-updated',
+  'event:llm/adapters-updated',
+  'event:commands/change',
+  'event:permission-presets/catalog-changed',
+  'event:web/providers-changed',
+  'event:goal/activation-changed',
+  'event:agent-preset/selected',
   'pluginRecommendations/describe',
   'productAnalytics/enabled',
   'productAnalytics/watchPolicy',
+  'productAnalytics/report',
   'account/getState',
   'account/getProfile',
+  'account/watch',
   'account/watchState',
   'account/watchExpiry',
+  'web/listProviders',
+  'officeKit/generation',
+  'cotTranslation/limits',
+  'cotTranslation/translate',
+  'readAloud/follow',
+  'readAloud/sample',
   'speech/catalog',
   'speech/follow',
   'speech/prepare',
@@ -110,12 +164,14 @@ export const GLOBAL_USER_ACTIONS: readonly string[] = Object.freeze([
 /**
  * Baseline actions & forwarded events allowed on a session owned by the user
  * (verified against `sessions_acl`). Covers full chat streaming, attachments,
- * interactive questions, goals, background jobs, and live status events.
+ * interactive questions, goals, background jobs, confined workspace file
+ * previews, and live status events.
  */
 export const OWNED_SESSION_ACTIONS: readonly string[] = Object.freeze([
   // Read & live streaming
   'session/get',
   'session/list',
+  'session/searchStream',
   'session/control',
   'session/events',
   'session/follow',
@@ -134,6 +190,7 @@ export const OWNED_SESSION_ACTIONS: readonly string[] = Object.freeze([
   'session/send',
   'session/sendMessage',
   'session/updateQueue',
+  'session/resumeQueue',
   'session/append',
   'session/cancel',
   'session/stop',
@@ -152,12 +209,21 @@ export const OWNED_SESSION_ACTIONS: readonly string[] = Object.freeze([
   'agentPresets/list',
   'agentPresets/read',
   'agentPresets/composed',
+  'agentPresets/label',
   'permissionPresets/catalog',
   'sessionStatus/follow',
   'sessionStatus/mark',
   'sessionAutoResume/watch',
   'sessionAutoResume/decide',
   'sessionFeedback/record',
+  'messageFeedback/list',
+  'messageFeedback/put',
+  'messageFeedback/delete',
+  'actionCards/act',
+  'readAloud/plan',
+  'readAloud/synthesize',
+  'sidechat/fork',
+  'sidechat/archiveUnused',
   'subagents/prompt',
   'subagents/interruptByUser',
   'subagents/selectModelByUser',
@@ -170,6 +236,14 @@ export const OWNED_SESSION_ACTIONS: readonly string[] = Object.freeze([
   'userQuestions/holdTimeout',
   'toolResults/watch',
   'workspace/follow',
+  // Workspace file previews (strictly confined by validateWorkspaceFileRpcArgs)
+  'workspaceFiles/list',
+  'workspaceFiles/search',
+  'workspaceFiles/read',
+  'workspaceFiles/readBytes',
+  'workspaceFiles/stat',
+  'workspaceFiles/changes',
+  'officeKit/render',
   // Goals & background jobs scoped to own session
   'goals/get',
   'goals/create',
@@ -281,8 +355,94 @@ const QUOTA_SENSITIVE_ACTIONS = new Set([
   'session/sendMessage',
 ]);
 
+function safeRealpathDeep(targetPath: string): string {
+  let current = path.resolve(targetPath);
+  const suffix: string[] = [];
+  while (true) {
+    try {
+      const real = fs.realpathSync(current);
+      return suffix.length > 0 ? path.join(real, ...suffix.reverse()) : real;
+    } catch {
+      const parent = path.dirname(current);
+      if (parent === current) {
+        return path.resolve(targetPath);
+      }
+      suffix.push(path.basename(current));
+      current = parent;
+    }
+  }
+}
+
 /**
- * Native DSH 0.3.x `remoteAccess.registerPolicy('dsh-user', ...)` implementation.
+ * Strictly confine DSH 0.4.0-rc.1 `workspaceFiles/*` and `officeKit/render` RPC
+ * calls to the user's own sandbox workspace. Upstream `dsh-api-workspace-files`
+ * only checks that single-file paths are absolute, NOT that they stay inside
+ * the session's workspace root.
+ */
+export function validateWorkspaceFileRpcArgs(
+  action: string,
+  args: Readonly<Record<string, unknown>> | undefined,
+  userWorkspacePath: string,
+): DshRemoteAccessDecision {
+  if (!action.startsWith('workspaceFiles/') && action !== 'officeKit/render') {
+    return { kind: 'allow' };
+  }
+  // Snapshot generation (`grantsFor`) calls conditions without concrete args
+  if (args === undefined) {
+    return { kind: 'allow' };
+  }
+
+  const wsReal = safeRealpathDeep(userWorkspacePath);
+  const isInsideWorkspace = (candidate: unknown): candidate is string => {
+    if (typeof candidate !== 'string' || candidate.length === 0 || candidate.includes('\0')) {
+      return false;
+    }
+    if (!path.isAbsolute(candidate)) {
+      return false;
+    }
+    const resolved = safeRealpathDeep(candidate);
+    return resolved === wsReal || resolved.startsWith(wsReal + path.sep);
+  };
+
+  if (action === 'officeKit/render') {
+    return isInsideWorkspace(args.path)
+      ? { kind: 'allow' }
+      : { kind: 'deny', reason: 'workspace-path-outside-sandbox' };
+  }
+
+  const location = args.location;
+  if (!location || typeof location !== 'object' || Array.isArray(location)) {
+    return { kind: 'deny', reason: 'workspace-path-outside-sandbox' };
+  }
+  const loc = location as Record<string, unknown>;
+  if (loc.hostId !== undefined) {
+    return { kind: 'deny', reason: 'remote-exec-host-forbidden' };
+  }
+  const rawPath = loc.path;
+  if (typeof rawPath !== 'string' || rawPath.length === 0 || rawPath.includes('\0')) {
+    return { kind: 'deny', reason: 'workspace-path-outside-sandbox' };
+  }
+
+  if (action === 'workspaceFiles/readBytes' && args.options && typeof args.options === 'object' && !Array.isArray(args.options)) {
+    const baseFile = (args.options as Record<string, unknown>).baseFile;
+    if (baseFile !== undefined) {
+      if (!isInsideWorkspace(baseFile)) {
+        return { kind: 'deny', reason: 'workspace-path-outside-sandbox' };
+      }
+      const target = path.isAbsolute(rawPath) ? rawPath : path.resolve(path.dirname(baseFile), rawPath);
+      return isInsideWorkspace(target)
+        ? { kind: 'allow' }
+        : { kind: 'deny', reason: 'workspace-path-outside-sandbox' };
+    }
+  }
+
+  return isInsideWorkspace(rawPath)
+    ? { kind: 'allow' }
+    : { kind: 'deny', reason: 'workspace-path-outside-sandbox' };
+}
+
+/**
+ * Native DSH 0.3.x – 0.4.0-rc.1 `remoteAccess.registerPolicy('dsh-user', ...)` implementation.
  * Fail-closed: any action not explicitly granted by a binding is denied.
  */
 export function createMultiuserRemoteAccessPolicy(
@@ -368,6 +528,10 @@ export function createMultiuserRemoteAccessPolicy(
               if (providerId && modelId && !repo.hasModelGrant(userId, providerId, modelId)) {
                 return { kind: 'deny', reason: 'model-not-granted' };
               }
+            }
+            const wsFileCheck = validateWorkspaceFileRpcArgs(action, args, user.workspacePath);
+            if (wsFileCheck.kind === 'deny') {
+              return wsFileCheck;
             }
             return { kind: 'allow' };
           },

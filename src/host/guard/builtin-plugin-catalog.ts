@@ -31,7 +31,7 @@ export const BUILTIN_PLUGIN_CATALOG: Readonly<Record<string, BuiltinPluginMeta>>
     group: 'basic_chat',
     riskLevel: 'safe',
     capabilities: ['会话态'],
-    tools: ['goal_get', 'goal_create', 'goal_update'],
+    tools: ['get_goal', 'create_goal', 'update_goal'],
     recommended: true,
   },
   'user-questions': {
@@ -40,7 +40,7 @@ export const BUILTIN_PLUGIN_CATALOG: Readonly<Record<string, BuiltinPluginMeta>>
     group: 'basic_chat',
     riskLevel: 'safe',
     capabilities: ['只读', '会话态'],
-    tools: ['ask_user'],
+    tools: ['ask_user_question', 'ask_user'],
     recommended: true,
   },
   'tool-ask-user': {
@@ -49,16 +49,22 @@ export const BUILTIN_PLUGIN_CATALOG: Readonly<Record<string, BuiltinPluginMeta>>
     group: 'basic_chat',
     riskLevel: 'safe',
     capabilities: ['只读', '会话态'],
-    tools: ['ask_user'],
+    tools: ['ask_user_question', 'ask_user'],
     recommended: true,
   },
-  'tool-session-control': {
-    name: '会话控制 (Session Control)',
-    description: '管理当前用户本人会话的状态与摘要',
+  'tool-session-query': {
+    name: '会话记录检索 (Session Query)',
+    description: '只读检索当前用户本人会话历史与追踪链路（受 ACL 校验）',
     group: 'basic_chat',
     riskLevel: 'safe',
-    capabilities: ['会话态'],
-    tools: ['session_control'],
+    capabilities: ['只读', '会话态'],
+    tools: [
+      'session_search',
+      'session_event_search',
+      'session_trace',
+      'session_event_trace',
+      'session_event_read',
+    ],
   },
   'tool-skill': {
     name: '技能调用 (Skills)',
@@ -112,11 +118,19 @@ export const BUILTIN_PLUGIN_CATALOG: Readonly<Record<string, BuiltinPluginMeta>>
   },
   'tool-fs': {
     name: '文件读写与编辑 (FS)',
-    description: '在用户隔离工作区内读取、写入和编辑文件',
+    description: '在用户隔离工作区内读取、写入、编辑文件和图片',
     group: 'sandbox_exec',
     riskLevel: 'safe',
     capabilities: ['沙箱读写'],
-    tools: ['read', 'write', 'edit'],
+    tools: ['read', 'write', 'edit', 'apply_patch', 'read_image'],
+  },
+  'tool-str-replace-editor': {
+    name: '文本替换编辑器 (Str Replace Editor)',
+    description: '在用户隔离工作区内查看、创建和精准替换文本文件',
+    group: 'sandbox_exec',
+    riskLevel: 'safe',
+    capabilities: ['沙箱读写'],
+    tools: ['str_replace_editor'],
   },
   'tool-fs-search': {
     name: '代码与文件搜索 (Glob / Grep)',
@@ -164,7 +178,7 @@ export const BUILTIN_PLUGIN_CATALOG: Readonly<Record<string, BuiltinPluginMeta>>
     group: 'sandbox_exec',
     riskLevel: 'safe',
     capabilities: ['会话态'],
-    tools: ['subagent_control'],
+    tools: ['send_message', 'interrupt_agent', 'list_agents', 'wait_agent'],
   },
   'tool-agent-team': {
     name: '智能体协作组',
@@ -172,7 +186,7 @@ export const BUILTIN_PLUGIN_CATALOG: Readonly<Record<string, BuiltinPluginMeta>>
     group: 'sandbox_exec',
     riskLevel: 'safe',
     capabilities: ['会话态'],
-    tools: ['agent_team'],
+    tools: ['team_task_create', 'team_task_list', 'team_task_get', 'team_task_update'],
   },
   'tool-document': {
     name: '文档解析与生成 (Document)',
@@ -180,7 +194,7 @@ export const BUILTIN_PLUGIN_CATALOG: Readonly<Record<string, BuiltinPluginMeta>>
     group: 'sandbox_exec',
     riskLevel: 'safe',
     capabilities: ['沙箱读写'],
-    tools: ['document_read', 'document_write'],
+    tools: ['document_render', 'document_convert', 'document_recalculate'],
   },
   'office-kit': {
     name: '办公文档套件 (Office Kit)',
@@ -286,6 +300,14 @@ const PREFIX_RULES: ReadonlyArray<{ match: (id: string, mod: string) => boolean;
   {
     match: (_id, mod) => mod === '@deepseek-ai/dsh-tool-fs',
     meta: BUILTIN_PLUGIN_CATALOG['tool-fs']!,
+  },
+  {
+    match: (_id, mod) => mod === '@deepseek-ai/dsh-tool-str-replace-editor',
+    meta: BUILTIN_PLUGIN_CATALOG['tool-str-replace-editor']!,
+  },
+  {
+    match: (_id, mod) => mod === '@deepseek-ai/dsh-tool-session-query',
+    meta: BUILTIN_PLUGIN_CATALOG['tool-session-query']!,
   },
   {
     match: (_id, mod) => mod === '@deepseek-ai/dsh-tool-fs-search',

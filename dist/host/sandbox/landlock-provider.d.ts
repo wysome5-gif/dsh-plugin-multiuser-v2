@@ -27,7 +27,7 @@ export declare function buildLandlockEnv(dirs: Pick<UserDirectories, 'workspaceD
 /**
  * Locate the `landlock-run` launcher binary:
  * 1. Explicit configured path (`DSH_LANDLOCK_LAUNCHER`).
- * 2. Host DSH 0.3.0-rc.5 built-in `@deepseek-ai/node-addon-system/landlock-run`.
+ * 2. Host DSH 0.3.0-rc.5+ / 0.4.0-rc.1 built-in `@deepseek-ai/node-addon-system/landlock-run`.
  * 3. `landlock-run` on `PATH`.
  */
 export declare function resolveLandlockLauncher(explicitPath?: string): Promise<string | undefined>;

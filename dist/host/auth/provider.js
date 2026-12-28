@@ -80,8 +80,8 @@ export function authenticateRequestUser(request, repo, cookieName, sessionKey) {
     return { tokenHash, user: found.user };
 }
 /**
- * Create the DSH `connection.authentication` provider backed by SQLite sessions
- * and the live `ActiveSessionRegistry`.
+ * Create the DSH `connection:authentication` (0.4.x) / `connection.authentication` (0.3.x)
+ * provider backed by SQLite sessions and the live `ActiveSessionRegistry`.
  */
 export function createMultiuserAuthProvider(options) {
     const { repo, connection, registry, cookieName, sessionKey } = options;

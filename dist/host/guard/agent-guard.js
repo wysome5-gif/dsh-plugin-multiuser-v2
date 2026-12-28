@@ -20,6 +20,21 @@ export const MANDATORY_DENY_TOOLS = new Set([
     'system_cron',
     'cordis_eval',
     'exec_host_switch',
+    // DSH 0.4.0-rc.1 high-risk host/scheduling/control tools
+    'schedule_create',
+    'schedule_list',
+    'schedule_view',
+    'schedule_edit',
+    'cordis_inspect',
+    'cua_run_code',
+    'terminal_open',
+    'terminal_send',
+    'terminal_read',
+    'terminal_signal',
+    'terminal_close',
+    'terminal_list',
+    'session_send_message',
+    'load_workspace_dependencies',
 ]);
 /**
  * Host execution & filesystem tools disabled when `sandboxEnabled === false`
@@ -34,8 +49,11 @@ export const HOST_EXEC_TOOLS = new Set([
     'exec',
     'terminal',
     'read',
+    'read_image',
     'write',
     'edit',
+    'str_replace_editor',
+    'apply_patch',
     'glob',
     'grep',
     'ls',
@@ -46,6 +64,7 @@ export const HOST_EXEC_TOOLS = new Set([
 const MUTATING_EXEC_FS_TOOLS = new Set([
     'write',
     'edit',
+    'str_replace_editor',
     'fs_write',
     'fs_edit',
     'apply_patch',
@@ -76,9 +95,13 @@ export const ALWAYS_ALLOWED_BASE_TOOLS = new Set([
     'goal_get',
     'goal_create',
     'goal_update',
+    'get_goal',
+    'create_goal',
+    'update_goal',
     'think',
     'ask_user',
     'ask_question',
+    'ask_user_question',
     'user_question',
 ]);
 /**

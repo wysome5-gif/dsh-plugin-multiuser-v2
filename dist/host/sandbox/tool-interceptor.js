@@ -14,11 +14,13 @@ export const SANDBOX_ROUTED_TOOLS = new Set([
     'powershell',
     'terminal',
     'read',
+    'read_image',
     'fs_read',
     'write',
     'fs_write',
     'edit',
     'fs_edit',
+    'str_replace_editor',
     'apply_patch',
     'glob',
     'grep',
@@ -31,6 +33,13 @@ const MUTATING_FS_TOOLS = new Set([
     'fs_edit',
     'apply_patch',
 ]);
+const SESSION_QUERY_TOOLS = new Set([
+    'session_search',
+    'session_event_search',
+    'session_trace',
+    'session_event_trace',
+    'session_event_read',
+]);
 function isRecord(v) {
     return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
@@ -40,6 +49,44 @@ function safeRealpath(p) {
     }
     catch {
         return path.resolve(p);
+    }
+}
+function safeRealpathDeep(p) {
+    let current = path.resolve(p);
+    const suffix = [];
+    while (true) {
+        try {
+            const real = fs.realpathSync(current);
+            return suffix.length > 0 ? path.join(real, ...suffix.reverse()) : real;
+        }
+        catch {
+            const parent = path.dirname(current);
+            if (parent === current)
+                return path.resolve(p);
+            suffix.push(path.basename(current));
+            current = parent;
+        }
+    }
+}
+function verifyReadImageWorkspacePath(args, hostWorkspacePath) {
+    if (!isRecord(args)) {
+        return { ok: false, reason: 'sandbox: read_image requires file_path inside workspace' };
+    }
+    const rawPath = typeof args.file_path === 'string' ? args.file_path : typeof args.path === 'string' ? args.path : '';
+    if (!rawPath.trim()) {
+        return { ok: false, reason: 'sandbox: read_image file_path is required' };
+    }
+    try {
+        const translated = translatePathForSandbox(rawPath, hostWorkspacePath);
+        const wsReal = safeRealpathDeep(hostWorkspacePath);
+        const targetReal = safeRealpathDeep(translated);
+        if (targetReal !== wsReal && !targetReal.startsWith(wsReal + path.sep)) {
+            return { ok: false, reason: `sandbox: read_image symlink escape denied (${rawPath})` };
+        }
+        return { ok: true, target: targetReal };
+    }
+    catch (err) {
+        return { ok: false, reason: err instanceof Error ? err.message : String(err) };
     }
 }
 /**
@@ -402,6 +449,123 @@ export async function executeToolInSandbox(options) {
                 after: next,
             });
         }
+        // ---- str_replace_editor (DSH 0.4.0-rc.1 canonical string output) ----
+        if (name === 'str_replace_editor') {
+            const command = typeof rec.command === 'string' ? rec.command : '';
+            const rawPath = typeof rec.path === 'string' ? rec.path : '';
+            if (!rawPath)
+                return errResult('sandbox: path is required for str_replace_editor', 'INVALID_ARGS');
+            if (policy?.executionMode === 'readonly' && command !== 'view') {
+                return errResult(`sandbox: 当前用户处于只读沙箱策略 (readonly)，禁止执行 str_replace_editor "${command}"`, 'SANDBOX_READONLY_POLICY');
+            }
+            const targetPath = translatePathForSandbox(rawPath, hostWorkspacePath, executor.sandboxMountPath);
+            const isHostDirCheck = executor.sandboxMountPath !== '/workspace' && fs.existsSync(targetPath);
+            if (command === 'view') {
+                let isDir = false;
+                if (isHostDirCheck) {
+                    try {
+                        isDir = fs.statSync(targetPath).isDirectory();
+                    }
+                    catch {
+                        isDir = false;
+                    }
+                }
+                else if (executor.sandboxMountPath === '/workspace') {
+                    const check = await executor.execCommand(`test -d ${shellQuote(targetPath)} && echo DIR || echo FILE`, { signal });
+                    isDir = check.stdout.trim() === 'DIR';
+                }
+                if (isDir) {
+                    const res = await executor.execCommand(`find . -maxdepth 2 -not -path '*/.*' | sort | head -n 200`, { cwd: targetPath, signal });
+                    const listing = res.stdout.trim() || '(empty directory)';
+                    const text = `Here's the files and directories up to 2 levels deep in ${targetPath}, excluding hidden items:\n${listing}`;
+                    return okResult(text, text);
+                }
+                const content = await executor.readFile(targetPath);
+                const allLines = content.split('\n');
+                let start = 1;
+                let end = allLines.length;
+                if (Array.isArray(rec.view_range) && rec.view_range.length === 2) {
+                    const s = Number(rec.view_range[0]);
+                    const e = Number(rec.view_range[1]);
+                    if (Number.isInteger(s) && s >= 1)
+                        start = s;
+                    if (Number.isInteger(e) && e >= -1)
+                        end = e === -1 ? allLines.length : Math.min(e, allLines.length);
+                }
+                const slice = allLines.slice(start - 1, end);
+                const numbered = slice.map((l, idx) => `${start + idx}\t${l}`).join('\n');
+                const text = `Here's the result of running \`cat -n\` on ${targetPath}:\n${numbered}`;
+                return okResult(text, text);
+            }
+            if (command === 'create') {
+                if (typeof rec.file_text !== 'string') {
+                    return errResult('sandbox: file_text is required for command: create', 'INVALID_ARGS');
+                }
+                let exists = false;
+                if (executor.sandboxMountPath !== '/workspace') {
+                    exists = fs.existsSync(targetPath);
+                }
+                else {
+                    try {
+                        await executor.readFile(targetPath);
+                        exists = true;
+                    }
+                    catch {
+                        exists = false;
+                    }
+                }
+                if (exists) {
+                    return errResult(`File already exists at: ${targetPath}. Cannot overwrite files using command: create.`, 'FS_ALREADY_EXISTS');
+                }
+                await executor.writeFile(targetPath, rec.file_text);
+                const text = `File created successfully at: ${targetPath}`;
+                return okResult(text, text);
+            }
+            if (command === 'str_replace') {
+                const oldStr = typeof rec.old_str === 'string' ? rec.old_str : '';
+                const newStr = typeof rec.new_str === 'string' ? rec.new_str : '';
+                if (!oldStr) {
+                    return errResult('sandbox: old_str is required for command: str_replace', 'INVALID_ARGS');
+                }
+                const existing = await executor.readFile(targetPath);
+                let count = 0;
+                let searchFrom = 0;
+                while (true) {
+                    const idx = existing.indexOf(oldStr, searchFrom);
+                    if (idx === -1)
+                        break;
+                    count++;
+                    searchFrom = idx + oldStr.length;
+                }
+                if (count === 0) {
+                    return errResult(`sandbox: old_str not found in ${targetPath}`, 'EDIT_NOT_FOUND');
+                }
+                if (count > 1) {
+                    return errResult(`sandbox: old_str appears ${count} times in ${targetPath}; please include more context to make it unique`, 'EDIT_NOT_UNIQUE');
+                }
+                const next = existing.replace(oldStr, newStr);
+                await executor.writeFile(targetPath, next);
+                const text = `The file ${targetPath} has been edited.`;
+                return okResult(text, text);
+            }
+            if (command === 'insert') {
+                const insertLine = rec.insert_line;
+                const newStr = rec.new_str;
+                if (typeof insertLine !== 'number' || !Number.isInteger(insertLine) || insertLine < 0 || typeof newStr !== 'string') {
+                    return errResult('sandbox: insert_line (non-negative integer) and new_str are required for command: insert', 'INVALID_ARGS');
+                }
+                const existing = await executor.readFile(targetPath);
+                const lines = existing.split('\n');
+                if (insertLine > lines.length) {
+                    return errResult(`sandbox: insert_line ${insertLine} exceeds file length ${lines.length}`, 'INVALID_ARGS');
+                }
+                lines.splice(insertLine, 0, ...newStr.split('\n'));
+                await executor.writeFile(targetPath, lines.join('\n'));
+                const text = `The file ${targetPath} has been edited.`;
+                return okResult(text, text);
+            }
+            return errResult(`sandbox: unsupported str_replace_editor command "${command}"`, 'INVALID_ARGS');
+        }
         // ---- Glob ----
         if (name === 'glob') {
             const pattern = typeof rec.pattern === 'string' ? rec.pattern : '*';
@@ -556,7 +720,40 @@ export function createSandboxToolGuards(deps) {
                     : `当前账号所属权限策略已禁用沙箱执行工具 "${name}"`,
             };
         }
-        if (sbxPolicy.executionMode === 'readonly' && MUTATING_FS_TOOLS.has(name)) {
+        if (SESSION_QUERY_TOOLS.has(name) && isRecord(exec.arguments)) {
+            const targetSid = typeof exec.arguments.session_id === 'string' && exec.arguments.session_id.trim()
+                ? exec.arguments.session_id.trim()
+                : typeof exec.arguments.sessionId === 'string' && exec.arguments.sessionId.trim()
+                    ? exec.arguments.sessionId.trim()
+                    : undefined;
+            if (targetSid && deps.repo.getSessionOwner(targetSid) !== owner.userId) {
+                deps.repo.writeAuditLog({
+                    userId: owner.userId,
+                    action: 'tool.deny',
+                    target: `${name}:${targetSid}`,
+                    result: 'deny',
+                    meta: { reason: 'session-acl-mismatch' },
+                });
+                return { kind: 'deny', reason: '无权查询其他用户的会话记录' };
+            }
+        }
+        if (sbxPolicy.executionMode === 'readonly' && name === 'str_replace_editor') {
+            const cmd = isRecord(exec.arguments) ? exec.arguments.command : undefined;
+            if (cmd !== 'view') {
+                deps.repo.writeAuditLog({
+                    userId: owner.userId,
+                    action: 'tool.deny',
+                    target: name,
+                    result: 'deny',
+                    meta: { reason: 'sandbox-readonly-policy', command: cmd ?? null },
+                });
+                return {
+                    kind: 'deny',
+                    reason: '当前账号处于只读沙箱策略，禁止执行 str_replace_editor 写操作',
+                };
+            }
+        }
+        else if (sbxPolicy.executionMode === 'readonly' && MUTATING_FS_TOOLS.has(name)) {
             deps.repo.writeAuditLog({
                 userId: owner.userId,
                 action: 'tool.deny',
@@ -568,6 +765,19 @@ export function createSandboxToolGuards(deps) {
                 kind: 'deny',
                 reason: `当前账号处于只读沙箱策略，禁止调用写入/编辑工具 "${name}"`,
             };
+        }
+        if (name === 'read_image') {
+            const imgCheck = verifyReadImageWorkspacePath(exec.arguments, owner.workspacePath);
+            if (!imgCheck.ok) {
+                deps.repo.writeAuditLog({
+                    userId: owner.userId,
+                    action: 'tool.deny',
+                    target: name,
+                    result: 'deny',
+                    meta: { reason: imgCheck.reason },
+                });
+                return { kind: 'deny', reason: imgCheck.reason };
+            }
         }
         // Enforce effective plugin/tool grants on non-sandboxed custom tools (fixes v0.1 missing pluginId check!)
         if (!isSandboxTool) {
@@ -610,6 +820,29 @@ export function createSandboxToolGuards(deps) {
                 meta: { reason: !deps.config.sandboxEnabled ? 'sandbox-disabled' : 'user-policy-disabled' },
             });
             return errResult(`sandbox: sandbox disabled; host execution blocked for "${name}"`, 'SANDBOX_UNAVAILABLE');
+        }
+        // `read_image` delegates to DSH's native AttachmentStore-backed implementation
+        // strictly after verifying workspace path containment & symlink safety.
+        if (name === 'read_image') {
+            const imgCheck = verifyReadImageWorkspacePath(exec.arguments, owner.workspacePath);
+            if (!imgCheck.ok) {
+                deps.repo.writeAuditLog({
+                    userId: owner.userId,
+                    action: 'sandbox.exec.block',
+                    target: name,
+                    result: 'deny',
+                    meta: { reason: imgCheck.reason },
+                });
+                return errResult(imgCheck.reason, 'SANDBOX_ACCESS_DENIED');
+            }
+            deps.repo.writeAuditLog({
+                userId: owner.userId,
+                action: 'sandbox.exec',
+                target: name,
+                result: 'allow',
+                meta: { provider: 'native-confined', mode: sbxPolicy.executionMode },
+            });
+            return next();
         }
         const resolver = deps.sandboxResolver;
         if (deps.orchestrator || resolver) {

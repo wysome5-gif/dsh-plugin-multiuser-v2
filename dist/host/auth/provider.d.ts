@@ -19,8 +19,8 @@ export declare function authenticateRequestUser(request: DshTrustRequest, repo: 
     user: PublicUser;
 } | undefined;
 /**
- * Create the DSH `connection.authentication` provider backed by SQLite sessions
- * and the live `ActiveSessionRegistry`.
+ * Create the DSH `connection:authentication` (0.4.x) / `connection.authentication` (0.3.x)
+ * provider backed by SQLite sessions and the live `ActiveSessionRegistry`.
  */
 export declare function createMultiuserAuthProvider(options: {
     repo: MultiuserRepository;

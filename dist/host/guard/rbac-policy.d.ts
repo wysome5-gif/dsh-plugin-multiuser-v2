@@ -1,5 +1,5 @@
 import type { MultiuserRepository } from '../db/repository.js';
-import type { DshRemoteAccessPolicy } from '../types/dsh-ambient.js';
+import type { DshRemoteAccessDecision, DshRemoteAccessPolicy } from '../types/dsh-ambient.js';
 import type { QuotaGuard } from './quota-guard.js';
 import type { UserWorkspaceService } from './workspace-service.js';
 /** Safe read-only metadata actions allowed even inside otherwise restricted namespaces. */
@@ -15,15 +15,15 @@ export declare const BLOCKED_NAMESPACES_FOR_USER: readonly string[];
 /** Specific RPC actions forbidden for regular users even inside otherwise allowed namespaces. */
 export declare const BLOCKED_ACTIONS_FOR_USER: ReadonlySet<string>;
 /**
- * Verified baseline global actions required for DSH 0.3.0-rc.4 Web UI to boot
- * cleanly for regular (`dsh-user`) peers (verified directly against every
- * `@Remote` declaration in DSH 0.3.0-rc.4).
+ * Verified baseline global actions required for DSH 0.3.x – 0.4.0-rc.1 Web UI
+ * to boot cleanly for regular (`dsh-user`) peers.
  */
 export declare const GLOBAL_USER_ACTIONS: readonly string[];
 /**
  * Baseline actions & forwarded events allowed on a session owned by the user
  * (verified against `sessions_acl`). Covers full chat streaming, attachments,
- * interactive questions, goals, background jobs, and live status events.
+ * interactive questions, goals, background jobs, confined workspace file
+ * previews, and live status events.
  */
 export declare const OWNED_SESSION_ACTIONS: readonly string[];
 /**
@@ -34,7 +34,14 @@ export declare const OWNED_SESSION_ACTIONS: readonly string[];
  */
 export declare const OWNED_WORKSPACE_ACTIONS: readonly string[];
 /**
- * Native DSH 0.3.x `remoteAccess.registerPolicy('dsh-user', ...)` implementation.
+ * Strictly confine DSH 0.4.0-rc.1 `workspaceFiles/*` and `officeKit/render` RPC
+ * calls to the user's own sandbox workspace. Upstream `dsh-api-workspace-files`
+ * only checks that single-file paths are absolute, NOT that they stay inside
+ * the session's workspace root.
+ */
+export declare function validateWorkspaceFileRpcArgs(action: string, args: Readonly<Record<string, unknown>> | undefined, userWorkspacePath: string): DshRemoteAccessDecision;
+/**
+ * Native DSH 0.3.x – 0.4.0-rc.1 `remoteAccess.registerPolicy('dsh-user', ...)` implementation.
  * Fail-closed: any action not explicitly granted by a binding is denied.
  */
 export declare function createMultiuserRemoteAccessPolicy(repo: MultiuserRepository, quotaGuard: QuotaGuard, workspaceService?: UserWorkspaceService): DshRemoteAccessPolicy;

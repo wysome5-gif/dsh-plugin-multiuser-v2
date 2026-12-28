@@ -6,9 +6,11 @@ import { isUserCurrentlyActive } from '../db/repository.js';
 
 export interface DshWorkspaceEntityLike {
   readonly id: string;
-  readonly path: string;
+  readonly path?: string;
+  readonly defaultEnvironmentId?: string;
   readonly title?: string;
   readonly sessionIds?: readonly string[];
+  setTitle?(title: string): Promise<void>;
 }
 
 export interface DshWorkspaceRegistryLike {

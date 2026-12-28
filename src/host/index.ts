@@ -32,13 +32,25 @@ import { SandboxOrchestrator } from './sandbox/orchestrator.js';
 import { SandboxProviderResolver } from './sandbox/resolver.js';
 import { createSandboxToolGuards } from './sandbox/tool-interceptor.js';
 import { ensureSessionKey, ensureUserDirectories } from './storage/paths.js';
-import type { DshContext, DshIndexInjection, DshPeerScope } from './types/dsh-ambient.js';
+import type {
+  DshConnectionAuthentication,
+  DshContext,
+  DshIndexInjection,
+  DshPeerScope,
+} from './types/dsh-ambient.js';
 
 /** Stable DSH plugin name. */
 export const name = 'dsh-plugin-multiuser';
 
-/** Services required before mounting. */
-export const inject = ['connection', 'connection.authentication'];
+/**
+ * Services required before mounting.
+ * Only `'connection'` is injected directly because DSH 0.4.0-rc.1 renamed
+ * `'connection.authentication'` to `'connection:authentication'`, while
+ * `HostConnectionService` (`'connection'`) guarantees the authentication
+ * sub-service is already available on `ctx.connection.authentication` in both
+ * `0.3.x` and `0.4.x`.
+ */
+export const inject = ['connection'];
 
 /** Re-export core building blocks for programmatic testing and integration. */
 export { resolveConfig, resolveLdapDefaults } from './config.js';
@@ -105,7 +117,10 @@ export { LoginRateLimiter } from './auth/rate-limit.js';
 export { ActiveSessionRegistry } from './auth/session-registry.js';
 export { createMultiuserAuthProvider, parseCookie, buildSessionCookie } from './auth/provider.js';
 export { createHttpMiddleware, sanitizeUploadFilename } from './auth/routes.js';
-export { createMultiuserRemoteAccessPolicy } from './guard/rbac-policy.js';
+export {
+  createMultiuserRemoteAccessPolicy,
+  validateWorkspaceFileRpcArgs,
+} from './guard/rbac-policy.js';
 export {
   evaluateRpcAccess,
   redactSecrets,
@@ -286,25 +301,47 @@ function buildSnapshotForPeer(
   };
 }
 
-function extractUsageTokens(payload: unknown): { promptTokens: number; completionTokens: number } | null {
+export function extractUsageTokens(payload: unknown): { promptTokens: number; completionTokens: number } | null {
   if (!payload || typeof payload !== 'object') return null;
   const rec = payload as Record<string, unknown>;
-  const usageObj =
+  let usageObj =
     (rec.usage && typeof rec.usage === 'object' ? (rec.usage as Record<string, unknown>) : null) ??
     (rec.tokenUsage && typeof rec.tokenUsage === 'object'
       ? (rec.tokenUsage as Record<string, unknown>)
       : null);
+
+  if (!usageObj && Array.isArray(rec.stream)) {
+    for (let i = rec.stream.length - 1; i >= 0; i--) {
+      const chunk = rec.stream[i];
+      if (
+        chunk &&
+        typeof chunk === 'object' &&
+        (chunk as Record<string, unknown>).type === 'usage' &&
+        (chunk as Record<string, unknown>).usage &&
+        typeof (chunk as Record<string, unknown>).usage === 'object'
+      ) {
+        usageObj = (chunk as Record<string, unknown>).usage as Record<string, unknown>;
+        break;
+      }
+    }
+  }
   if (!usageObj) return null;
 
-  const prompt = Number(
-    usageObj.promptTokens ?? usageObj.inputTokens ?? usageObj.prompt_tokens ?? usageObj.input_tokens ?? 0,
+  const hasModernInput =
+    usageObj.inputTokens !== undefined ||
+    usageObj.cacheReadTokens !== undefined ||
+    usageObj.cacheWriteTokens !== undefined;
+  const rawPrompt = hasModernInput
+    ? Number(usageObj.inputTokens ?? 0) +
+      Number(usageObj.cacheReadTokens ?? 0) +
+      Number(usageObj.cacheWriteTokens ?? 0)
+    : Number(usageObj.promptTokens ?? usageObj.prompt_tokens ?? usageObj.input_tokens ?? 0);
+  const rawCompletion = Number(
+    usageObj.outputTokens ?? usageObj.completionTokens ?? usageObj.output_tokens ?? usageObj.completion_tokens ?? 0,
   );
-  const completion = Number(
-    usageObj.completionTokens ?? usageObj.outputTokens ?? usageObj.completion_tokens ?? usageObj.output_tokens ?? 0,
-  );
-  if (!Number.isFinite(prompt) && !Number.isFinite(completion)) return null;
-  const p = Math.max(0, Math.floor(Number.isFinite(prompt) ? prompt : 0));
-  const c = Math.max(0, Math.floor(Number.isFinite(completion) ? completion : 0));
+  if (!Number.isFinite(rawPrompt) && !Number.isFinite(rawCompletion)) return null;
+  const p = Math.max(0, Math.floor(Number.isFinite(rawPrompt) ? rawPrompt : 0));
+  const c = Math.max(0, Math.floor(Number.isFinite(rawCompletion) ? rawCompletion : 0));
   if (p === 0 && c === 0) return null;
   return { promptTokens: p, completionTokens: c };
 }
@@ -426,12 +463,17 @@ export async function apply(ctx: DshContext, rawConfig: MultiuserPluginConfig = 
     agentGuard: false,
   };
 
-  // ---- 1. Register Authentication Provider (`connection.authentication`) ----
+  // ---- 1. Register Authentication Provider (`connection:authentication` / `connection.authentication`) ----
   const connection = ctx.connection ?? ctx.get('connection');
-  const authService = ctx['connection.authentication'] ?? ctx.get('connection.authentication');
+  const authService =
+    connection?.authentication ??
+    ctx['connection:authentication'] ??
+    ctx.get<DshConnectionAuthentication>('connection:authentication') ??
+    ctx['connection.authentication'] ??
+    ctx.get<DshConnectionAuthentication>('connection.authentication');
   if (!connection || !authService) {
     if (config.failClosed) {
-      throw new Error('[multiuser] FAIL-CLOSED: connection / connection.authentication service missing');
+      throw new Error('[multiuser] FAIL-CLOSED: connection / connection:authentication service missing');
     }
     ctx.logger.error('[multiuser] connection service unavailable; authentication disabled!');
     return;
@@ -868,9 +910,36 @@ export async function apply(ctx: DshContext, rawConfig: MultiuserPluginConfig = 
     }
   };
 
+  const recordUsageKey = (sid: string, ownerId: string, dedupKey: string | undefined, usage: { promptTokens: number; completionTokens: number }): void => {
+    if (dedupKey) {
+      const key = `${sid}:${dedupKey}`;
+      if (recordedStepKeys.has(key)) return;
+      if (recordedStepKeys.size > 4096) recordedStepKeys.clear();
+      recordedStepKeys.add(key);
+    }
+    quotaGuard.record(ownerId, usage.promptTokens, usage.completionTokens);
+  };
+
+  const offSessionEvent = ctx.on('session/event', (session, ev) => {
+    try {
+      if (!ev || (ev.type !== 'assistant/message' && ev.type !== 'assistant/attempt')) return;
+      const sid = typeof session?.id === 'string' ? session.id.trim() : '';
+      if (!sid) return;
+      const ownerId = repo.getSessionOwner(sid);
+      if (!ownerId) return;
+      const usage = extractUsageTokens(ev.data);
+      if (!usage) return;
+      const dedupKey = typeof ev.seq === 'number' && Number.isFinite(ev.seq) ? `seq:${ev.seq}` : undefined;
+      recordUsageKey(sid, ownerId, dedupKey, usage);
+    } catch {
+      // Never disrupt session logging on telemetry error
+    }
+  });
+
   const offStep = ctx.on('agent/step', recordAgentStepUsage);
   const offPostStep = ctx.on('agent/post-step', recordAgentStepUsage);
   ctx.effect(() => () => {
+    offSessionEvent();
     offStep();
     offPostStep();
   }, 'dsh-plugin-multiuser: token meter');
@@ -904,7 +973,7 @@ export async function apply(ctx: DshContext, rawConfig: MultiuserPluginConfig = 
     : (sandboxResolver?.getCachedName() ?? `${config.sandboxProvider}:unavailable(fail-closed)`);
 
   ctx.logger.info(
-    `[multiuser] v0.2 Initialized (sandbox=${activeSandboxLabel}, ldap=${ldapService.isEnabled()}, failClosed=${config.failClosed}, db=${config.dbPath})`,
+    `[multiuser] v0.3 (DSH 0.4.0-rc.1 ready) Initialized (sandbox=${activeSandboxLabel}, ldap=${ldapService.isEnabled()}, failClosed=${config.failClosed}, db=${config.dbPath})`,
   );
 }
 

@@ -1,5 +1,5 @@
 /**
- * Minimal ambient contracts matching DeepSeek Harness 0.3.0-rc.4 runtime APIs.
+ * Minimal ambient contracts matching DeepSeek Harness 0.3.x – 0.4.0-rc.1 runtime APIs.
  * Verified directly against /Applications/DeepSeek Harness.app/Contents/Resources/app.asar.
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -182,6 +182,7 @@ export interface DshLogger {
 export interface DshContext {
   readonly logger: DshLogger;
   readonly connection?: DshConnectionService;
+  readonly 'connection:authentication'?: DshConnectionAuthentication;
   readonly 'connection.authentication'?: DshConnectionAuthentication;
   readonly webServer?: DshWebServerService;
   readonly remoteAccess?: DshRemoteAccessService;
@@ -203,6 +204,14 @@ export interface DshContext {
   on(event: 'agent/created', listener: (payload: DshAgentLike | { readonly agent: DshAgentLike }) => void | Promise<void>, options?: { prepend?: boolean } | boolean): () => void;
   on(event: 'agent/pre-step', listener: (agent: DshAgentLike, step?: unknown) => void | Promise<void>): () => void;
   on(event: 'agent/request', listener: (agent: DshAgentLike, req?: unknown) => void | Promise<void>): () => void;
+  on(
+    event: 'session/event',
+    listener: (
+      session: { readonly id?: string },
+      ev: { readonly type?: string; readonly seq?: number; readonly data?: Record<string, unknown> },
+    ) => void,
+  ): () => void;
+  on(event: 'agent/request-finish', listener: (payload: unknown, next: () => Promise<unknown>) => Promise<unknown>): () => void;
   on(event: 'agent/disposed', listener: (agent: DshAgentLike) => void | Promise<void>): () => void;
   on(event: string, listener: (...args: any[]) => any, options?: { prepend?: boolean } | boolean): () => void;
 }

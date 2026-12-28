@@ -1,6 +1,18 @@
-# dsh-plugin-multiuser v0.2
+# dsh-plugin-multiuser v0.3
 
-DeepSeek Harness（DSH）企业级多用户身份认证（本地 + LDAP / Active Directory）、角色权限组（RBAC Role Groups）与多用户轻量沙箱编排插件（Host + Client，零外部 npm 运行时依赖）。
+DeepSeek Harness（DSH `0.3.x` – `0.4.0-rc.1`）企业级多用户身份认证（本地 + LDAP / Active Directory）、角色权限组（RBAC Role Groups）与多用户轻量沙箱编排插件（Host + Client，零外部 npm 运行时依赖）。
+
+## v0.3（DeepSeek Harness `0.4.0-rc.1` 兼容与安全加固）
+- **服务注入兼容修复**：适配 DSH `0.4.0-rc.1` 将 `connection.authentication` 重命名为 `connection:authentication` 的破坏性变更；主插件改为仅声明 `inject = ['connection']` 并自动兼容 `0.3.x` / `0.4.x` 认证服务解析。
+- **清单与兼容性预检**：在 `package.json` 中补齐 `dsh.manifestVersion: 1` 与 `0.4.0-rc.1` 兼容性声明，通过 DSH `0.4.0-rc.1` `evaluatePluginCompatibility` 预检。
+- **Token 用量自动归集升级**：新增 `session/event` 监听（适配 `assistant/message` 与 `assistant/attempt` 的 `data.usage` 及 `data.stream` 末条 usage 块），按 `inputTokens + cacheReadTokens + cacheWriteTokens` 与 `outputTokens` 无重复计量（同时保留 `0.3.x` 的 `agent/step` / `agent/post-step` 兼容）。
+- **DSH `0.4.0-rc.1` RBAC 与路径越权加固**：
+  - 放行 `account/watch`、`session/searchStream`、`session/resumeQueue`、`messageFeedback/*`、`actionCards/act`、`web/listProviders`、`readAloud/*`、`officeKit/generation` 及新转发事件。
+  - 拦截新增宿主绕过 / 管理命名空间与操作：`terminal`、`connectors`、`connectorAccounts`、`remoteConnection`、`execHostOption`、`deviceHub`、`schedule`、`cuaAccess`、`dynamicCordisRunner`、`liveshareShares`、`forgePanel`、`worktreeUi`、`imConnector`、`deepseekChatImport`、`pluginRegistryProbe`、`permissionPresets/set`、`workspace/updateEnvironment`、`account/signOut`、`agentPresets/select` 等。
+  - 为 `workspaceFiles/*` 与 `officeKit/render` 增加严格工作区路径与符号链接防逃逸校验（`validateWorkspaceFileRpcArgs`），并禁止指定远程 `hostId`。
+- **新工具沙箱路由与分类**：
+  - 将 `str_replace_editor` 路由进用户隔离沙箱（严格输出 canonical string），`read_image` 校验路径与符号链接位于用户工作区内后放行原生实现，对 `tool-session-query` 补充 `session_id` ACL 二次校验。
+  - 补全 `0.4.0-rc.1` 全部官方高危插件、运行时系统组件（含 `mcp-resources`、`auxiliary-model`、`action-cards` 等）与 `tool-str-replace-editor` / `tool-session-query` 的三层风险分类。
 
 ## v0.2 第一轮重构核心升级
 
@@ -61,7 +73,7 @@ npm test
 # 如已安装旧版，先移除（未安装可跳过）
 dsh plugin --profile web remove dsh-plugin-multiuser || true
 
-# 挂载本地重构版 v0.2.0
+# 挂载本地重构版 v0.3.0
 dsh plugin --profile web add "$(pwd)"
 ```
 

@@ -9,6 +9,7 @@ import {
   ALLOWED_METADATA_ACTIONS,
   BLOCKED_ACTIONS_FOR_USER,
   BLOCKED_NAMESPACES_FOR_USER,
+  validateWorkspaceFileRpcArgs,
 } from './rbac-policy.js';
 
 export interface RpcGuardResult {
@@ -21,7 +22,7 @@ export interface RpcGuardResult {
 const SENSITIVE_KEY_PATTERN = /(api[-_]?key|secret|token|password|credential|authorization|private[-_]?key|cookie)/i;
 
 const MODEL_WRITE_PATHS = /^(settings|models|providers|credentials)(\/|\.)/;
-const SETTINGS_MUTATE_RE = /^settings\/(mutate|set|update|patch|write|reset)$/i;
+const SETTINGS_MUTATE_RE = /^settings\/(mutate|set|update|replace|patch|write|reset)$/i;
 const EXEC_HOST_SWITCH_RE = /^execHosts?\//i;
 const SESSION_ACTION_RE = /^session(Controller)?\/([a-zA-Z0-9_]+)$/;
 const MODEL_CHECK_METHODS = new Set(['create', 'prompt', 'send', 'sendMessage', 'setModel', 'selectModel', 'switchModel']);
@@ -245,6 +246,30 @@ export function evaluateRpcAccess(options: {
     }
   }
 
+  // 3.5 Strictly confine DSH 0.4.0-rc.1 workspaceFiles/* & officeKit/render calls to user workspace
+  if (norm.startsWith('workspaceFiles/') || norm === 'officeKit/render') {
+    const decision = validateWorkspaceFileRpcArgs(
+      norm,
+      isRecord(payload) ? payload : undefined,
+      user.workspacePath,
+    );
+    if (decision.kind === 'deny') {
+      repo.writeAuditLog({
+        userId,
+        action: 'rpc.block',
+        target: norm,
+        result: 'deny',
+        meta: { reason: decision.reason },
+      });
+      return {
+        allow: false,
+        status: 403,
+        code: 'sandbox/workspace-path-denied',
+        message: '无权访问工作区沙箱之外的文件路径',
+      };
+    }
+  }
+
   // 4. Session ACL + Model Whitelist + Daily Quota Check
   const sessionMatch = SESSION_ACTION_RE.exec(norm);
   if (sessionMatch) {
@@ -321,6 +346,7 @@ export function shouldInterceptRpcEndpoint(endpoint: string): boolean {
   if (BLOCKED_ACTIONS_FOR_USER.has(norm)) return true;
   if (SETTINGS_MUTATE_RE.test(norm)) return true;
   if (EXEC_HOST_SWITCH_RE.test(norm)) return true;
+  if (/^(workspaceFiles\/|officeKit\/render$)/.test(norm)) return true;
   if (SESSION_ACTION_RE.test(norm)) return true;
   return false;
 }

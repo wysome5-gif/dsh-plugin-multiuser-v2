@@ -2,9 +2,11 @@ import type { PublicUser } from '../../shared/types.js';
 import type { MultiuserRepository } from '../db/repository.js';
 export interface DshWorkspaceEntityLike {
     readonly id: string;
-    readonly path: string;
+    readonly path?: string;
+    readonly defaultEnvironmentId?: string;
     readonly title?: string;
     readonly sessionIds?: readonly string[];
+    setTitle?(title: string): Promise<void>;
 }
 export interface DshWorkspaceRegistryLike {
     create(dirPath: string, title?: string): Promise<DshWorkspaceEntityLike>;
