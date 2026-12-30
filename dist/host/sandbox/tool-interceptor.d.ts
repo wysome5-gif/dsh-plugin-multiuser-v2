@@ -1,6 +1,7 @@
 import type { EffectiveSandboxPolicy, ResolvedMultiuserConfig } from '../../shared/types.js';
 import type { MultiuserRepository } from '../db/repository.js';
 import type { DshAgentLike } from '../types/dsh-ambient.js';
+import type { UserAttachmentMirror } from './attachment-mirror.js';
 import type { ContainerExecHandle, ContainerExecHostProvider } from './exec-host.js';
 import { type SandboxOrchestrator } from './orchestrator.js';
 import { type SandboxProvider } from './provider.js';
@@ -51,6 +52,7 @@ export declare function executeToolInSandbox(options: {
     orchestrator?: SandboxOrchestrator;
     policy?: EffectiveSandboxPolicy;
     handle?: ContainerExecHandle;
+    attachmentMirror?: UserAttachmentMirror;
     signal?: AbortSignal;
 }): Promise<DshToolExecutionResult>;
 export interface SandboxToolGuardDeps {
@@ -59,6 +61,7 @@ export interface SandboxToolGuardDeps {
     orchestrator?: SandboxOrchestrator;
     sandboxResolver?: SandboxProviderResolver;
     execHostProvider?: ContainerExecHostProvider;
+    attachmentMirror?: UserAttachmentMirror;
     resolveOwnerByCwd?: (cwd: string | undefined) => string | undefined;
 }
 /**

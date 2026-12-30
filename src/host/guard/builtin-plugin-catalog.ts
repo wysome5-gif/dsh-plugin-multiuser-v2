@@ -351,6 +351,33 @@ const PREFIX_RULES: ReadonlyArray<{ match: (id: string, mod: string) => boolean;
   },
 ];
 
+/** Canonical built-in basic chat plugin IDs derived from `BUILTIN_PLUGIN_CATALOG`. */
+export const DEFAULT_BUILTIN_BASIC_CHAT_PLUGIN_IDS: readonly string[] = Object.freeze(
+  Object.entries(BUILTIN_PLUGIN_CATALOG)
+    .filter(([, meta]) => meta.group === 'basic_chat')
+    .map(([id]) => id),
+);
+
+/** Canonical built-in sandbox execution plugin IDs derived from `BUILTIN_PLUGIN_CATALOG`. */
+export const DEFAULT_BUILTIN_SANDBOX_PLUGIN_IDS: readonly string[] = Object.freeze(
+  Object.entries(BUILTIN_PLUGIN_CATALOG)
+    .filter(([, meta]) => meta.group === 'sandbox_exec')
+    .map(([id]) => id),
+);
+
+/** Default built-in plugin IDs granted to regular users (all basic + sandbox, excluding web search & third-party). */
+export const DEFAULT_BUILTIN_BASIC_AND_SANDBOX_PLUGIN_IDS: readonly string[] = Object.freeze([
+  ...DEFAULT_BUILTIN_BASIC_CHAT_PLUGIN_IDS,
+  ...DEFAULT_BUILTIN_SANDBOX_PLUGIN_IDS,
+]);
+
+/** Canonical built-in web search / fetch plugin IDs (standalone authorization module). */
+export const DEFAULT_BUILTIN_NETWORK_WEB_PLUGIN_IDS: readonly string[] = Object.freeze(
+  Object.entries(BUILTIN_PLUGIN_CATALOG)
+    .filter(([, meta]) => meta.group === 'network_web')
+    .map(([id]) => id),
+);
+
 /** Look up curated Chinese metadata by normalized plugin ID or exact official module name. */
 export function lookupBuiltinPluginMeta(
   normalizedId: string,

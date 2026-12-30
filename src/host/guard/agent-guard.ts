@@ -3,6 +3,7 @@ import type { ResolvedMultiuserConfig } from '../../shared/types.js';
 import type { MultiuserRepository } from '../db/repository.js';
 import { isUserCurrentlyActive } from '../db/repository.js';
 import type { DshAgentLike, DshToolEntry } from '../types/dsh-ambient.js';
+import { DEFAULT_BUILTIN_BASIC_AND_SANDBOX_PLUGIN_IDS } from './builtin-plugin-catalog.js';
 
 /**
  * Tools unconditionally stripped from regular users regardless of plugin grants.
@@ -78,13 +79,16 @@ const MUTATING_EXEC_FS_TOOLS: ReadonlySet<string> = new Set([
 
 /**
  * Default safe base plugin grants automatically assigned to newly created
- * regular users (`role: 'user'`) when no role group is used.
+ * regular users (`role: 'user'`) when no role group is used: all built-in
+ * `basic_chat` + `sandbox_exec` plugins (excluding standalone web search and
+ * third-party/MCP plugins).
  */
-export const DEFAULT_BASE_PLUGIN_GRANTS: readonly { pluginId: string; allowedTools: '*' | string[] }[] = Object.freeze([
-  { pluginId: 'tool-todo', allowedTools: '*' },
-  { pluginId: 'tool-goal', allowedTools: '*' },
-  { pluginId: 'user-questions', allowedTools: '*' },
-]);
+export const DEFAULT_BASE_PLUGIN_GRANTS: readonly { pluginId: string; allowedTools: '*' | string[] }[] = Object.freeze(
+  DEFAULT_BUILTIN_BASIC_AND_SANDBOX_PLUGIN_IDS.map((pluginId) => ({
+    pluginId,
+    allowedTools: '*' as const,
+  })),
+);
 
 /** Assign default base plugin grants to a user (idempotent if called on empty grants). */
 export function ensureDefaultPluginGrants(

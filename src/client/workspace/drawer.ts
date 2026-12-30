@@ -223,12 +223,22 @@ export function openWorkspaceDrawer(options: { onOpenAdmin?: () => void } = {}):
         fBtns.appendChild(upDirBtn);
       }
 
+      const maxUploadBytes =
+        (globalThis as { __DSH_MULTIUSER__?: { maxUploadBytes?: number } }).__DSH_MULTIUSER__?.maxUploadBytes ??
+        45 * 1024 * 1024;
+      const limitLabel = formatBytes(maxUploadBytes);
+
       const fileInput = document.createElement('input');
       fileInput.type = 'file';
       fileInput.style.display = 'none';
       fileInput.addEventListener('change', async () => {
         const file = fileInput.files?.[0];
+        fileInput.value = '';
         if (!file) return;
+        if (file.size >= maxUploadBytes) {
+          notify(`上传失败：文件大小必须小于 ${limitLabel}（当前 ${formatBytes(file.size)}）`, true);
+          return;
+        }
         try {
           const buf = await file.arrayBuffer();
           const res = await fetch(`/files/upload?filename=${encodeURIComponent(file.name)}`, {
@@ -246,9 +256,13 @@ export function openWorkspaceDrawer(options: { onOpenAdmin?: () => void } = {}):
         }
       });
 
+      const limitHint = el('span', {
+        style: 'font-size:11px;color:var(--mu-muted);align-self:center;margin-right:2px;',
+        text: `单文件 < ${limitLabel}`,
+      });
       const uploadBtn = makeBtn('+ 上传文件', 'primary', true);
       uploadBtn.addEventListener('click', () => fileInput.click());
-      fBtns.append(fileInput, uploadBtn);
+      fBtns.append(limitHint, fileInput, uploadBtn);
       fHead.appendChild(fBtns);
       filesCard.appendChild(fHead);
 

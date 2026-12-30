@@ -1,7 +1,9 @@
 import type { MultiuserSnapshot } from '../shared/types.js';
 import { openAdminPanel } from './admin/panel.js';
 import { openPasswordModal } from './login/password-modal.js';
+import { mountGeminiModeSwitcher, type ClientCordisContextLike } from './ui/mode-switcher.js';
 import { el, ensureDesignSystemStyles } from './ui/theme.js';
+import { mountUploadSizeLimitGuard } from './ui/upload-limit-guard.js';
 import { openWorkspaceDrawer } from './workspace/drawer.js';
 
 export const name = 'dsh-plugin-multiuser-client';
@@ -27,6 +29,7 @@ async function fetchSnapshotFallback(): Promise<MultiuserSnapshot | undefined> {
         expiresAt?: number | null;
       };
       effective?: { dailyTokenLimit?: number; groups?: Array<{ name: string }> };
+      maxUploadBytes?: number;
       uiFlags?: MultiuserSnapshot['uiFlags'];
     };
     if (!data.user || !data.uiFlags) return undefined;
@@ -40,6 +43,7 @@ async function fetchSnapshotFallback(): Promise<MultiuserSnapshot | undefined> {
       mustChangePassword: Boolean(data.user.mustChangePassword),
       dailyTokenLimit: data.effective?.dailyTokenLimit ?? data.user.dailyTokenLimit ?? 0,
       expiresAt: data.user.expiresAt ?? null,
+      maxUploadBytes: data.maxUploadBytes,
       uiFlags: data.uiFlags,
     };
   } catch {
@@ -62,12 +66,15 @@ function injectProjectionStyles(snapshot: MultiuserSnapshot): HTMLStyleElement |
     [data-plugin-id="ui-plugin-market"],
     [data-settings-section="models"],
     [data-settings-section="credentials"],
+    [data-settings-section="agent-presets"],
     [data-testid="nav-plugins"],
     [data-testid="nav-plugin-market"],
     [data-testid="settings-models"],
     [data-testid="exec-host-selector"],
     a[href*="/plugins"],
-    a[href*="/settings/models"] {
+    a[href*="/settings/models"],
+    [data-slot="conversation.hero.agentPreset"] > *:not([data-mu-mode-bar]),
+    [data-slot="conversation.input.left"] [data-plugin*="ui-agent-preset"][data-slot-item] > *:not([data-mu-mode-bar]) {
       display: none !important;
     }
   `;
@@ -298,7 +305,7 @@ function mountSidebarUserFooter(snapshot: MultiuserSnapshot): () => void {
   };
 }
 
-export function apply(ctx?: { effect?: (fn: () => () => void, label?: string) => void }): void {
+export function apply(ctx?: ClientCordisContextLike): void {
   if (typeof window === 'undefined' || typeof document === 'undefined') return;
 
   let disposed = false;
@@ -309,6 +316,9 @@ export function apply(ctx?: { effect?: (fn: () => () => void, label?: string) =>
     cleanup?.();
     const styleEl = injectProjectionStyles(snapshot);
     const unmountFooter = mountSidebarUserFooter(snapshot);
+    const maxUploadBytes = snapshot.maxUploadBytes ?? 45 * 1024 * 1024;
+    const unmountUploadGuard = mountUploadSizeLimitGuard(maxUploadBytes);
+    const unmountModeSwitcher = mountGeminiModeSwitcher(snapshot, ctx);
 
     const onKeyDown = (ev: KeyboardEvent): void => {
       if (snapshot.uiFlags.showAdminPanel && ev.altKey && ev.shiftKey && ev.code === 'KeyM') {
@@ -325,6 +335,8 @@ export function apply(ctx?: { effect?: (fn: () => () => void, label?: string) =>
       window.removeEventListener('keydown', onKeyDown);
       styleEl?.remove();
       unmountFooter();
+      unmountUploadGuard();
+      unmountModeSwitcher();
     };
   };
 

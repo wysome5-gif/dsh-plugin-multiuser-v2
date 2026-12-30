@@ -16,6 +16,25 @@ import { renderLoginPageHtml } from './login-page.js';
 import { generateSessionToken, hashPassword, hashSessionToken, validatePasswordStrength, verifyPassword, } from './password.js';
 import { authenticateRequestUser, buildSessionCookie, readHeader, shouldSetSecureCookie, } from './provider.js';
 import { renderSetupPageHtml } from './setup-page.js';
+export const SESSION_FILE_UPLOAD_PATH = '/api/session/uploadFileBinary';
+export function formatUploadLimitMb(maxBytes) {
+    const mb = maxBytes / (1024 * 1024);
+    return Number.isInteger(mb) ? `${mb} MB` : `${mb.toFixed(1)} MB`;
+}
+async function* boundedRequestChunks(req, maxBytes, onLimitExceeded) {
+    let received = 0;
+    for await (const chunk of req) {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        received += buf.byteLength;
+        if (received >= maxBytes) {
+            onLimitExceeded();
+            const err = new Error('upload-too-large');
+            err.code = 'UPLOAD_TOO_LARGE';
+            throw err;
+        }
+        yield buf;
+    }
+}
 const MAX_JSON_BODY_BYTES = 1024 * 1024; // 1 MB
 function sendJson(res, status, body, extraHeaders = {}) {
     const payload = JSON.stringify(body);
@@ -38,14 +57,14 @@ function sendHtml(res, status, html) {
     });
     res.end(html);
 }
-async function readBodyBuffer(req, maxBytes) {
+async function readBodyBuffer(req, maxBytes, strictLessThan = false, tooLargeMessage = '请求体超过允许的大小限制') {
     const chunks = [];
     let total = 0;
     for await (const chunk of req) {
         const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
         total += buf.length;
-        if (total > maxBytes) {
-            throw new HttpError(413, '请求体超过允许的大小限制');
+        if (strictLessThan ? total >= maxBytes : total > maxBytes) {
+            throw new HttpError(413, tooLargeMessage);
         }
         chunks.push(buf);
     }
@@ -523,6 +542,7 @@ export function createHttpMiddleware(deps) {
                     },
                     sandbox: sbxStatus,
                     workspace: wsInfo ? { id: wsInfo.workspaceId, title: wsInfo.title } : null,
+                    maxUploadBytes: config.maxUploadBytes,
                     uiFlags: buildUiFlags(auth.user.role, config.sandboxEnabled, ldapState.enabled),
                 });
                 return;
@@ -655,6 +675,223 @@ export function createHttpMiddleware(deps) {
                 }
                 return;
             }
+            // ---- 2.4 Native DSH Composer Binary Upload Route (`/api/session/uploadFileBinary`) ----
+            // DSH's `createSharedFetchHandler` rejects every non-owner (`dsh-user`) on exact
+            // `connection.fetch` routes. Intercepting here restores image & file uploads for
+            // authenticated regular users (with strict session ACL + per-user workspace mirror)
+            // AND enforces the `< maxUploadBytes` cap (default `< 45 MB`) across ALL modes & users.
+            if (pathname === SESSION_FILE_UPLOAD_PATH) {
+                if (method !== 'POST') {
+                    res.writeHead(405, { Allow: 'POST', 'Cache-Control': 'no-store' });
+                    res.end();
+                    return;
+                }
+                const rawCt = readHeader(req.headers, 'content-type') ?? '';
+                const ct = rawCt.split(';', 1)[0]?.trim().toLowerCase();
+                if (ct !== 'application/octet-stream') {
+                    sendJson(res, 415, { error: 'content type must be application/octet-stream' });
+                    return;
+                }
+                const sessionId = url.searchParams.get('sessionId')?.trim() ?? '';
+                if (!sessionId) {
+                    sendJson(res, 400, { error: 'sessionId is required' });
+                    return;
+                }
+                const fileName = url.searchParams.get('name') ?? undefined;
+                const imageMediaType = url.searchParams.get('mediaType') ?? undefined;
+                const limitLabel = formatUploadLimitMb(config.maxUploadBytes);
+                const tooLargeResult = () => ({
+                    ok: false,
+                    error: {
+                        code: 'session/attachment-invalid',
+                        message: `上传文件大小必须小于 ${limitLabel}`,
+                        details: {
+                            reason: imageMediaType ? 'IMAGE_TOO_LARGE' : 'FILE_TOO_LARGE',
+                            maxBytes: config.maxUploadBytes,
+                        },
+                    },
+                });
+                // Session ACL check for regular users (with safe cwd auto-claim fallback)
+                if (auth.user.role === 'user') {
+                    let ownerId = repo.getSessionOwner(sessionId);
+                    if (!ownerId && deps.resolveSessionCwd && deps.workspaceService) {
+                        const cwd = deps.resolveSessionCwd(sessionId);
+                        const matched = deps.workspaceService.findUserIdByCwd(cwd);
+                        if (matched === auth.user.id) {
+                            try {
+                                repo.assignSessionOwner(sessionId, auth.user.id);
+                                ownerId = auth.user.id;
+                                deps.onGrantsChanged?.(auth.user.id);
+                            }
+                            catch {
+                                ownerId = repo.getSessionOwner(sessionId);
+                            }
+                        }
+                    }
+                    if (ownerId !== auth.user.id) {
+                        repo.writeAuditLog({
+                            userId: auth.user.id,
+                            action: 'files.session_upload',
+                            target: sessionId,
+                            result: 'deny',
+                            meta: { reason: 'session-acl-mismatch', owner: ownerId ?? null },
+                        });
+                        sendJson(res, 200, {
+                            ok: false,
+                            error: {
+                                code: 'rbac/session-forbidden',
+                                message: '无权向其他用户的会话上传文件',
+                                details: {},
+                            },
+                        });
+                        return;
+                    }
+                }
+                // Fast-fail Content-Length check (strict `< config.maxUploadBytes`)
+                const rawLen = readHeader(req.headers, 'content-length');
+                if (rawLen !== undefined) {
+                    const parsedLen = Number(rawLen);
+                    if (Number.isFinite(parsedLen) && parsedLen >= config.maxUploadBytes) {
+                        repo.writeAuditLog({
+                            userId: auth.user.id,
+                            action: 'files.session_upload',
+                            target: fileName ?? sessionId,
+                            result: 'deny',
+                            meta: { reason: 'upload-too-large', declaredBytes: parsedLen, maxBytes: config.maxUploadBytes },
+                        });
+                        req.resume();
+                        sendJson(res, 200, tooLargeResult(), { Connection: 'close' });
+                        return;
+                    }
+                }
+                const fileUploadsSvc = deps.fileUploads?.();
+                if (!fileUploadsSvc) {
+                    if (auth.user.role === 'admin') {
+                        await next();
+                        return;
+                    }
+                    sendJson(res, 200, {
+                        ok: false,
+                        error: {
+                            code: 'gateway/unavailable',
+                            message: '文件上传服务未就绪，请稍后重试',
+                            details: {},
+                        },
+                    });
+                    return;
+                }
+                const abort = new AbortController();
+                const onResClose = () => {
+                    if (!res.writableEnded)
+                        abort.abort();
+                };
+                res.on?.('close', onResClose);
+                let limitHit = false;
+                try {
+                    const dataStream = boundedRequestChunks(req, config.maxUploadBytes, () => {
+                        limitHit = true;
+                        abort.abort();
+                    });
+                    const value = imageMediaType === undefined
+                        ? await fileUploadsSvc.uploadStream({
+                            sessionId,
+                            data: dataStream,
+                            signal: abort.signal,
+                            ...(fileName === undefined ? {} : { name: fileName }),
+                        })
+                        : await fileUploadsSvc.uploadImageStream({
+                            sessionId,
+                            data: dataStream,
+                            mediaType: imageMediaType,
+                            signal: abort.signal,
+                            ...(fileName === undefined ? {} : { name: fileName }),
+                        });
+                    // Mirror ONLY this user's own uploaded object into their isolated sandbox workspace
+                    if (auth.user.role === 'user' && deps.attachmentMirror) {
+                        const attSvc = deps.attachments?.();
+                        let hostAttachmentPath;
+                        let attachmentId = '';
+                        let leafName = fileName;
+                        if ('file' in value) {
+                            attachmentId = value.file.attachmentId;
+                            leafName = value.file.name || fileName;
+                            try {
+                                hostAttachmentPath = attSvc?.fileHostPath?.(value.file);
+                            }
+                            catch {
+                                hostAttachmentPath = undefined;
+                            }
+                        }
+                        else if ('image' in value) {
+                            attachmentId = value.image.attachmentId;
+                            leafName = value.image.name || fileName;
+                            try {
+                                hostAttachmentPath = attSvc?.imageHostPath?.(value.image);
+                            }
+                            catch {
+                                hostAttachmentPath = undefined;
+                            }
+                        }
+                        if (hostAttachmentPath && attachmentId) {
+                            const effective = repo.resolveEffectivePermissions(auth.user.id, config);
+                            const currentStats = deps.orchestrator?.getUserStorage(auth.user.id);
+                            const mirrored = deps.attachmentMirror.mirrorFile({
+                                userId: auth.user.id,
+                                hostAttachmentPath,
+                                attachmentId,
+                                leafName,
+                                workspacePath: auth.user.workspacePath,
+                                maxDiskBytes: effective.sandboxPolicy.maxDiskBytes,
+                                currentStats,
+                            });
+                            if (mirrored) {
+                                deps.orchestrator?.invalidateStorageCache(auth.user.id);
+                            }
+                        }
+                    }
+                    repo.writeAuditLog({
+                        userId: auth.user.id,
+                        action: 'files.session_upload',
+                        target: fileName ?? sessionId,
+                        result: 'allow',
+                        meta: {
+                            sessionId,
+                            kind: imageMediaType ? 'image' : 'file',
+                            bytes: 'file' in value ? value.file.bytes : value.image.bytes,
+                        },
+                    });
+                    sendJson(res, 200, { ok: true, value });
+                }
+                catch (err) {
+                    const isTooLarge = limitHit ||
+                        (typeof err === 'object' && err !== null && err.code === 'UPLOAD_TOO_LARGE');
+                    if (isTooLarge) {
+                        repo.writeAuditLog({
+                            userId: auth.user.id,
+                            action: 'files.session_upload',
+                            target: fileName ?? sessionId,
+                            result: 'deny',
+                            meta: { reason: 'upload-too-large', maxBytes: config.maxUploadBytes },
+                        });
+                        req.resume();
+                        sendJson(res, 200, tooLargeResult(), { Connection: 'close' });
+                        return;
+                    }
+                    const e = err;
+                    sendJson(res, 200, {
+                        ok: false,
+                        error: {
+                            code: typeof e?.code === 'string' ? e.code : 'gateway/internal',
+                            message: err instanceof Error ? err.message : String(err),
+                            details: e?.details && typeof e.details === 'object' ? e.details : {},
+                        },
+                    });
+                }
+                finally {
+                    res.off?.('close', onResClose);
+                }
+                return;
+            }
             // ---- 2.5 Defense-in-Depth HTTP Path Guard for /api/<namespace>/<method> ----
             if (auth.user.role === 'user' && pathname.startsWith('/api/')) {
                 const relEndpoint = pathname.slice('/api/'.length);
@@ -715,7 +952,7 @@ export function createHttpMiddleware(deps) {
                 if (auth.user.role === 'user' && effective.sandboxPolicy.executionMode === 'readonly') {
                     throw new HttpError(403, '当前账号处于只读沙箱策略，禁止上传文件');
                 }
-                const data = await readBodyBuffer(req, config.maxUploadBytes);
+                const data = await readBodyBuffer(req, config.maxUploadBytes, true, `上传文件大小必须小于 ${formatUploadLimitMb(config.maxUploadBytes)}`);
                 const dest = resolveSafeUploadPath(config, auth.user.id, auth.user.workspacePath, filename);
                 // Enforce per-user workspace disk quota before persisting uploaded bytes
                 if (auth.user.role === 'user' && effective.sandboxPolicy.maxDiskBytes > 0) {
@@ -1340,7 +1577,7 @@ async function handleAdminApi(deps, adminUserId, method, pathname, url, req, res
             maxSessions: body.maxSessions,
             sandboxPolicy: body.sandboxPolicy,
             modelGrants: body.modelGrants,
-            pluginGrants: body.pluginGrants,
+            pluginGrants: body.pluginGrants ?? DEFAULT_BASE_PLUGIN_GRANTS,
         });
         repo.writeAuditLog({
             userId: adminUserId,

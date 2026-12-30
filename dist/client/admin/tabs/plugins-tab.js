@@ -123,25 +123,73 @@ export async function renderPluginsTab(container, ctx) {
     let advancedOpen = false;
     let activeFilter = 'all';
     let searchQuery = '';
+    const policyNotice = el('div', {
+        className: 'dsh-mu-card',
+        style: 'padding:10px 14px;margin-bottom:12px;font-size:12.5px;line-height:1.5;border-color:rgba(37,99,235,0.28);background:var(--mu-primary-soft);color:var(--mu-text-2);',
+        text: '默认策略：除第三方插件外，内置基础对话与沙箱隔离插件默认全部授权；联网搜索保留为独立授权模块（默认不开启）；第三方/MCP 插件默认禁授，需管理员逐项审核勾选。',
+    });
+    container.appendChild(policyNotice);
     const groupDefs = [
-        { id: 'basic_chat', title: '基础对话能力', desc: '待办追踪、长任务目标与交互追问（纯会话态）', tone: 'success', tag: '低风险' },
-        { id: 'sandbox_exec', title: '沙箱文件与脚本执行', desc: '在专属 Bubblewrap / Landlock 沙箱内读写文件与执行命令', tone: 'primary', tag: '沙箱隔离' },
-        { id: 'network_web', title: '联网检索与网页抓取', desc: '发起外部 HTTP/HTTPS 搜索与网页读取（建议配合代理防 SSRF）', tone: 'warning', tag: '联网风险' },
-        { id: 'third_party_mcp', title: '第三方扩展与 MCP', desc: '经管理员审核的外部 MCP 工具包与数据库顾问扩展', tone: 'warning', tag: '外部扩展' },
+        {
+            id: 'basic_chat',
+            matchGroups: ['basic_chat'],
+            title: '基础对话能力',
+            desc: '待办追踪、长任务目标、互动追问与只读会话检索（默认全开，纯会话态）',
+            tone: 'success',
+            tag: '默认授权',
+        },
+        {
+            id: 'sandbox_exec',
+            matchGroups: ['sandbox_exec'],
+            title: '沙箱文件与脚本执行',
+            desc: '专属 Bubblewrap / Landlock 沙箱内读写文件、图片、办公文档与执行命令（默认全开）',
+            tone: 'primary',
+            tag: '默认授权 · 沙箱隔离',
+        },
+        {
+            id: 'network_web',
+            matchGroups: ['network_web'],
+            title: '联网搜索与网页抓取（独立授权模块）',
+            desc: '发起外部 HTTP/HTTPS 搜索与网页读取，独立于基础能力之外单独授权（建议配合代理防 SSRF）',
+            tone: 'warning',
+            tag: '独立授权',
+            showPluginChips: true,
+        },
+        {
+            id: 'third_party_mcp',
+            matchGroups: ['third_party_mcp', 'unclassified'],
+            title: '第三方插件与 MCP 扩展',
+            desc: '外部 MCP 工具包、数据库顾问与未登记扩展，默认不授权，需管理员审核后逐项开启',
+            tone: 'danger',
+            tag: '默认禁授 · 需审核',
+        },
     ];
     // Quick Presets Row
     const presetGrid = el('div', {
         style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px;margin-bottom:14px;',
     });
     const presets = [
-        { groups: ['basic_chat'], title: '纯对话基础模板', desc: '一键仅勾选低风险基础对话插件' },
-        { groups: ['basic_chat', 'sandbox_exec'], title: '沙箱研发模板', desc: '基础对话 + 隔离沙箱文件与终端能力' },
-        { groups: ['basic_chat', 'sandbox_exec', 'network_web'], title: '全功能办公研发模板', desc: '基础对话 + 沙箱执行 + 联网检索' },
+        {
+            groups: ['basic_chat', 'sandbox_exec'],
+            title: '默认标准模板（全内置基础 + 沙箱）',
+            desc: '除第三方与联网搜索外，一键授权全部内置基础与沙箱插件',
+            highlight: true,
+        },
+        {
+            groups: ['basic_chat', 'sandbox_exec', 'network_web'],
+            title: '全内置 + 联网搜索模板',
+            desc: '内置基础与沙箱能力 + 开启独立联网搜索模块',
+        },
+        {
+            groups: ['basic_chat'],
+            title: '纯对话基础模板（仅基础对话）',
+            desc: '仅勾选低风险基础对话插件，禁用沙箱与联网',
+        },
     ];
     for (const pr of presets) {
         const pBtn = el('button', {
             className: 'dsh-mu-card',
-            style: 'text-align:left;cursor:pointer;padding:11px 14px;display:flex;flex-direction:column;gap:3px;',
+            style: `text-align:left;cursor:pointer;padding:11px 14px;display:flex;flex-direction:column;gap:3px;${pr.highlight ? 'border-color:var(--mu-primary);background:var(--mu-primary-soft);' : ''}`,
         });
         pBtn.type = 'button';
         pBtn.append(el('span', { style: 'font-size:13px;font-weight:700;', text: pr.title }), el('span', { style: 'font-size:11.5px;color:var(--mu-muted);', text: pr.desc }));
@@ -258,7 +306,7 @@ export async function renderPluginsTab(container, ctx) {
     const renderCaps = () => {
         capsGrid.replaceChildren();
         for (const gd of groupDefs) {
-            const items = businessPlugins.filter((p) => p.group === gd.id && p.grantable);
+            const items = businessPlugins.filter((p) => p.grantable && p.group && gd.matchGroups.includes(p.group));
             const checkedCount = items.filter((p) => workingGrants.has(p.id)).length;
             const isAll = items.length > 0 && checkedCount === items.length;
             const isPart = checkedCount > 0 && checkedCount < items.length;
@@ -271,7 +319,7 @@ export async function renderPluginsTab(container, ctx) {
             const tLine = el('div', { style: 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;' });
             tLine.append(el('span', { style: 'font-size:13.5px;font-weight:700;', text: gd.title }), makeBadge(gd.tag, gd.tone));
             tLeft.append(tLine, el('div', { style: 'font-size:12px;color:var(--mu-muted);line-height:1.45;', text: gd.desc }));
-            const sw = el('label', { style: 'display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:12px;font-weight:600;' });
+            const sw = el('label', { style: 'display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:12px;font-weight:600;flex-shrink:0;' });
             const cb = document.createElement('input');
             cb.type = 'checkbox';
             cb.checked = isAll;
@@ -293,6 +341,21 @@ export async function renderPluginsTab(container, ctx) {
             sw.append(cb, el('span', { text: `${checkedCount}/${items.length}` }));
             top.append(tLeft, sw);
             card.appendChild(top);
+            if (gd.showPluginChips && items.length > 0) {
+                const chipRow = el('div', { style: 'display:flex;flex-wrap:wrap;gap:5px;padding-top:4px;border-top:1px dashed var(--mu-border);' });
+                for (const item of items) {
+                    const on = workingGrants.has(item.id);
+                    const chip = el('code', {
+                        className: 'dsh-mu-code',
+                        style: on
+                            ? 'background:var(--mu-warning-soft);color:var(--mu-warning);font-weight:600;'
+                            : 'opacity:0.75;',
+                        text: item.id,
+                    });
+                    chipRow.appendChild(chip);
+                }
+                card.appendChild(chipRow);
+            }
             capsGrid.appendChild(card);
         }
     };

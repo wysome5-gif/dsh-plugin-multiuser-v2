@@ -117,6 +117,8 @@ function parseGroupMappings(raw) {
     }
     return [];
 }
+/** Default maximum single upload size (strictly `< 45 MiB`). */
+export const DEFAULT_MAX_UPLOAD_BYTES = 45 * 1024 * 1024;
 export const DEFAULT_PUBLIC_PATHS = Object.freeze([
     '/setup',
     '/api/setup/status',
@@ -269,7 +271,7 @@ export function resolveConfig(input = {}, env = process.env) {
         sandboxNetworkMode,
         sandboxProxyUrl,
         sandboxDaemonPath: daemonPath,
-        maxUploadBytes: parsePositiveInt(input.maxUploadBytes ?? env.DSH_MAX_UPLOAD_BYTES, 20 * 1024 * 1024, 1024),
+        maxUploadBytes: parsePositiveInt(input.maxUploadBytes ?? env.DSH_MAX_UPLOAD_BYTES, DEFAULT_MAX_UPLOAD_BYTES, 1024),
         dangerousPlugins: Object.freeze(input.dangerousPlugins ?? []),
         publicPaths: Object.freeze(publicPaths),
         ldapDefaults: resolveLdapDefaults(input.ldap, env),

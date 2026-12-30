@@ -68,7 +68,7 @@ function safeRealpathDeep(p) {
         }
     }
 }
-function verifyReadImageWorkspacePath(args, hostWorkspacePath) {
+function verifyReadImageWorkspacePath(args, hostWorkspacePath, userId, attachmentMirror) {
     if (!isRecord(args)) {
         return { ok: false, reason: 'sandbox: read_image requires file_path inside workspace' };
     }
@@ -76,14 +76,18 @@ function verifyReadImageWorkspacePath(args, hostWorkspacePath) {
     if (!rawPath.trim()) {
         return { ok: false, reason: 'sandbox: read_image file_path is required' };
     }
+    const mirrored = userId && attachmentMirror
+        ? attachmentMirror.resolveForUser(userId, rawPath, hostWorkspacePath)
+        : undefined;
+    const candidate = mirrored ?? rawPath;
     try {
-        const translated = translatePathForSandbox(rawPath, hostWorkspacePath);
+        const translated = translatePathForSandbox(candidate, hostWorkspacePath);
         const wsReal = safeRealpathDeep(hostWorkspacePath);
         const targetReal = safeRealpathDeep(translated);
         if (targetReal !== wsReal && !targetReal.startsWith(wsReal + path.sep)) {
             return { ok: false, reason: `sandbox: read_image symlink escape denied (${rawPath})` };
         }
-        return { ok: true, target: targetReal };
+        return mirrored ? { ok: true, target: targetReal, rewrittenFrom: rawPath } : { ok: true, target: targetReal };
     }
     catch (err) {
         return { ok: false, reason: err instanceof Error ? err.message : String(err) };
@@ -328,7 +332,10 @@ function createLegacyHandleExecutor(handle) {
  * Execute a single tool call strictly inside the user's isolated sandbox.
  */
 export async function executeToolInSandbox(options) {
-    const { name, args, hostWorkspacePath, signal, policy } = options;
+    const { name, args, hostWorkspacePath, signal, policy, attachmentMirror } = options;
+    const resolveMirrored = (rawPath) => options.userId && attachmentMirror
+        ? (attachmentMirror.resolveForUser(options.userId, rawPath, hostWorkspacePath) ?? rawPath)
+        : rawPath;
     if (policy?.executionMode === 'disabled') {
         return errResult('sandbox: 当前用户策略已禁用沙箱执行能力', 'SANDBOX_DISABLED_BY_POLICY');
     }
@@ -363,7 +370,10 @@ export async function executeToolInSandbox(options) {
             const cwd = rawWorkdir
                 ? translatePathForSandbox(rawWorkdir, hostWorkspacePath, executor.sandboxMountPath)
                 : executor.sandboxWsRoot;
-            const cmd = rewriteHostWorkspaceInCommand(rawCmd, hostWorkspacePath, executor.sandboxMountPath);
+            const rewrittenAttachments = options.userId && attachmentMirror
+                ? attachmentMirror.rewriteCommandPaths(options.userId, rawCmd, hostWorkspacePath, executor.sandboxMountPath)
+                : rawCmd;
+            const cmd = rewriteHostWorkspaceInCommand(rewrittenAttachments, hostWorkspacePath, executor.sandboxMountPath);
             const maxTimeout = policy?.timeoutMs ?? 300_000;
             const defaultTimeout = policy?.timeoutMs ?? 30_000;
             const timeoutMs = typeof rec.timeoutMs === 'number' && Number.isFinite(rec.timeoutMs) && rec.timeoutMs > 0
@@ -393,7 +403,7 @@ export async function executeToolInSandbox(options) {
             const rawPath = typeof rec.file_path === 'string' ? rec.file_path : typeof rec.path === 'string' ? rec.path : '';
             if (!rawPath)
                 return errResult('sandbox: file_path is required', 'INVALID_ARGS');
-            const targetPath = translatePathForSandbox(rawPath, hostWorkspacePath, executor.sandboxMountPath);
+            const targetPath = translatePathForSandbox(resolveMirrored(rawPath), hostWorkspacePath, executor.sandboxMountPath);
             const content = await executor.readFile(targetPath);
             const lines = content.split('\n');
             const offset = typeof rec.offset === 'number' && rec.offset > 0 ? Math.floor(rec.offset) : 1;
@@ -460,7 +470,8 @@ export async function executeToolInSandbox(options) {
             if (policy?.executionMode === 'readonly' && command !== 'view') {
                 return errResult(`sandbox: 当前用户处于只读沙箱策略 (readonly)，禁止执行 str_replace_editor "${command}"`, 'SANDBOX_READONLY_POLICY');
             }
-            const targetPath = translatePathForSandbox(rawPath, hostWorkspacePath, executor.sandboxMountPath);
+            const effectivePath = command === 'view' ? resolveMirrored(rawPath) : rawPath;
+            const targetPath = translatePathForSandbox(effectivePath, hostWorkspacePath, executor.sandboxMountPath);
             const isHostDirCheck = executor.sandboxMountPath !== '/workspace' && fs.existsSync(targetPath);
             if (command === 'view') {
                 let isDir = false;
@@ -573,7 +584,7 @@ export async function executeToolInSandbox(options) {
             const pattern = typeof rec.pattern === 'string' ? rec.pattern : '*';
             const rawPath = typeof rec.path === 'string' ? rec.path : undefined;
             const cwd = rawPath
-                ? translatePathForSandbox(rawPath, hostWorkspacePath, executor.sandboxMountPath)
+                ? translatePathForSandbox(resolveMirrored(rawPath), hostWorkspacePath, executor.sandboxMountPath)
                 : executor.sandboxWsRoot;
             const cmd = `if command -v rg >/dev/null 2>&1; then rg --files --hidden --glob '!.git' --glob ${shellQuote(pattern)} .; else find . -maxdepth 6 -not -path '*/.git*' -name ${shellQuote(pattern)}; fi | head -n 200`;
             const res = await executor.execCommand(cmd, { cwd, signal });
@@ -594,7 +605,7 @@ export async function executeToolInSandbox(options) {
                 return errResult('sandbox: pattern is required', 'INVALID_ARGS');
             const rawPath = typeof rec.path === 'string' ? rec.path : undefined;
             const cwd = rawPath
-                ? translatePathForSandbox(rawPath, hostWorkspacePath, executor.sandboxMountPath)
+                ? translatePathForSandbox(resolveMirrored(rawPath), hostWorkspacePath, executor.sandboxMountPath)
                 : executor.sandboxWsRoot;
             const cmd = `if command -v rg >/dev/null 2>&1; then rg -n --no-heading --color=never -- ${shellQuote(pattern)} .; else grep -rn -- ${shellQuote(pattern)} .; fi | head -n 250`;
             const res = await executor.execCommand(cmd, { cwd, signal });
@@ -769,7 +780,7 @@ export function createSandboxToolGuards(deps) {
             };
         }
         if (name === 'read_image') {
-            const imgCheck = verifyReadImageWorkspacePath(exec.arguments, owner.workspacePath);
+            const imgCheck = verifyReadImageWorkspacePath(exec.arguments, owner.workspacePath, owner.userId, deps.attachmentMirror);
             if (!imgCheck.ok) {
                 deps.repo.writeAuditLog({
                     userId: owner.userId,
@@ -779,6 +790,14 @@ export function createSandboxToolGuards(deps) {
                     meta: { reason: imgCheck.reason },
                 });
                 return { kind: 'deny', reason: imgCheck.reason };
+            }
+            if (imgCheck.rewrittenFrom && isRecord(exec.arguments)) {
+                if (typeof exec.arguments.file_path === 'string') {
+                    exec.arguments.file_path = imgCheck.target;
+                }
+                else if (typeof exec.arguments.path === 'string') {
+                    exec.arguments.path = imgCheck.target;
+                }
             }
         }
         // Enforce effective plugin/tool grants on non-sandboxed custom tools (fixes v0.1 missing pluginId check!)
@@ -826,7 +845,7 @@ export function createSandboxToolGuards(deps) {
         // `read_image` delegates to DSH's native AttachmentStore-backed implementation
         // strictly after verifying workspace path containment & symlink safety.
         if (name === 'read_image') {
-            const imgCheck = verifyReadImageWorkspacePath(exec.arguments, owner.workspacePath);
+            const imgCheck = verifyReadImageWorkspacePath(exec.arguments, owner.workspacePath, owner.userId, deps.attachmentMirror);
             if (!imgCheck.ok) {
                 deps.repo.writeAuditLog({
                     userId: owner.userId,
@@ -836,6 +855,14 @@ export function createSandboxToolGuards(deps) {
                     meta: { reason: imgCheck.reason },
                 });
                 return errResult(imgCheck.reason, 'SANDBOX_ACCESS_DENIED');
+            }
+            if (imgCheck.rewrittenFrom && isRecord(exec.arguments)) {
+                if (typeof exec.arguments.file_path === 'string') {
+                    exec.arguments.file_path = imgCheck.target;
+                }
+                else if (typeof exec.arguments.path === 'string') {
+                    exec.arguments.path = imgCheck.target;
+                }
             }
             deps.repo.writeAuditLog({
                 userId: owner.userId,
@@ -886,6 +913,7 @@ export function createSandboxToolGuards(deps) {
                 provider,
                 orchestrator: deps.orchestrator,
                 policy: sbxPolicy,
+                attachmentMirror: deps.attachmentMirror,
                 signal: exec.signal,
             });
         }
@@ -901,9 +929,11 @@ export function createSandboxToolGuards(deps) {
             return executeToolInSandbox({
                 name,
                 args: exec.arguments,
+                userId: owner.userId,
                 hostWorkspacePath: owner.workspacePath,
                 handle,
                 policy: sbxPolicy,
+                attachmentMirror: deps.attachmentMirror,
                 signal: exec.signal,
             });
         }

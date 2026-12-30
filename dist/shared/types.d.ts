@@ -280,6 +280,7 @@ export interface MultiuserSnapshot {
     readonly mustChangePassword: boolean;
     readonly dailyTokenLimit: number;
     readonly expiresAt?: number | null;
+    readonly maxUploadBytes?: number;
     readonly uiFlags: MultiuserUiFlags;
 }
 /** 3-layer plugin authorization architecture. */

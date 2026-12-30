@@ -25,6 +25,7 @@ export declare function evaluateRpcAccess(options: {
     peer: DshPeerScope;
     repo: MultiuserRepository;
     quotaGuard: QuotaGuard;
+    maxUploadBytes?: number;
 }): RpcGuardResult;
 /** Match endpoints that the defense-in-depth `connection.rpc.intercept('/api', ...)` should guard. */
 export declare function shouldInterceptRpcEndpoint(endpoint: string): boolean;

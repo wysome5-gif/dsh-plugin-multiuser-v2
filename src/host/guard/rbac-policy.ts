@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { DEFAULT_MAX_UPLOAD_BYTES } from '../config.js';
 import type { MultiuserRepository } from '../db/repository.js';
 import { isUserCurrentlyActive } from '../db/repository.js';
 import type {
@@ -52,6 +53,92 @@ export const BLOCKED_NAMESPACES_FOR_USER: readonly string[] = Object.freeze([
   'pluginRegistryProbe',
 ]);
 
+/** Agent presets accessible to regular users: Chat mode and Task mode (`standard`). */
+export const ALLOWED_USER_AGENT_PRESETS: ReadonlySet<string> = new Set(['chat', 'standard']);
+
+/**
+ * Validate requested agent preset for regular users on `agentPresets/select`
+ * and `session/create`. Allows ONLY `'chat'` and `'standard'`.
+ */
+export function validateAgentPresetForUser(
+  action: string,
+  args: Readonly<Record<string, unknown>> | undefined,
+): DshRemoteAccessDecision {
+  if (args === undefined) return { kind: 'allow' };
+  if (action === 'agentPresets/select') {
+    const requested = typeof args.agentPreset === 'string' ? args.agentPreset.trim() : '';
+    return ALLOWED_USER_AGENT_PRESETS.has(requested)
+      ? { kind: 'allow' }
+      : { kind: 'deny', reason: 'agent-preset-not-allowed' };
+  }
+  if (action === 'session/create') {
+    const reqObj =
+      args.request && typeof args.request === 'object' && !Array.isArray(args.request)
+        ? (args.request as Record<string, unknown>)
+        : args;
+    if (reqObj.agentPreset === undefined || reqObj.agentPreset === null || reqObj.agentPreset === '') {
+      return { kind: 'allow' };
+    }
+    const requested = typeof reqObj.agentPreset === 'string' ? reqObj.agentPreset.trim() : '';
+    return ALLOWED_USER_AGENT_PRESETS.has(requested)
+      ? { kind: 'allow' }
+      : { kind: 'deny', reason: 'agent-preset-not-allowed' };
+  }
+  return { kind: 'allow' };
+}
+
+/** Fast canonical base64 decoded byte estimate (without allocating the full buffer). */
+export function estimateBase64DecodedBytes(b64: string): number {
+  const len = b64.length;
+  if (len === 0) return 0;
+  let padding = 0;
+  if (b64.endsWith('==')) padding = 2;
+  else if (b64.endsWith('=')) padding = 1;
+  return Math.max(0, Math.floor((len * 3) / 4) - padding);
+}
+
+/**
+ * Enforce strict `< maxUploadBytes` (default `< 45 MiB`) on base64 RPC uploads
+ * (`fileUploads/upload`) and inline base64 images inside `session/prompt`.
+ */
+export function validateUploadSizeRpcArgs(
+  action: string,
+  args: Readonly<Record<string, unknown>> | undefined,
+  maxUploadBytes: number = DEFAULT_MAX_UPLOAD_BYTES,
+): DshRemoteAccessDecision {
+  if (args === undefined || maxUploadBytes <= 0) return { kind: 'allow' };
+  if (action === 'fileUploads/upload') {
+    const reqObj =
+      args.request && typeof args.request === 'object' && !Array.isArray(args.request)
+        ? (args.request as Record<string, unknown>)
+        : args;
+    if (typeof reqObj.data === 'string' && estimateBase64DecodedBytes(reqObj.data) >= maxUploadBytes) {
+      return { kind: 'deny', reason: 'file-too-large' };
+    }
+    return { kind: 'allow' };
+  }
+  if (action === 'session/prompt') {
+    const reqObj =
+      args.request && typeof args.request === 'object' && !Array.isArray(args.request)
+        ? (args.request as Record<string, unknown>)
+        : args;
+    const content = reqObj.content;
+    if (Array.isArray(content)) {
+      for (const part of content) {
+        if (!part || typeof part !== 'object' || Array.isArray(part)) continue;
+        const p = part as Record<string, unknown>;
+        if (p.type === 'image' && typeof p.data === 'string') {
+          if (estimateBase64DecodedBytes(p.data) >= maxUploadBytes) {
+            return { kind: 'deny', reason: 'image-too-large' };
+          }
+        }
+      }
+    }
+    return { kind: 'allow' };
+  }
+  return { kind: 'allow' };
+}
+
 /** Specific RPC actions forbidden for regular users even inside otherwise allowed namespaces. */
 export const BLOCKED_ACTIONS_FOR_USER: ReadonlySet<string> = new Set([
   'settings/mutate',
@@ -93,7 +180,6 @@ export const BLOCKED_ACTIONS_FOR_USER: ReadonlySet<string> = new Set([
   'account/getNotifications',
   'account/getNotificationContent',
   'account/reportNotificationEvent',
-  'agentPresets/select',
   'agentTeams/setEnabled',
   'speech/configure',
   'readAloud/configure',
@@ -210,6 +296,7 @@ export const OWNED_SESSION_ACTIONS: readonly string[] = Object.freeze([
   'agentPresets/read',
   'agentPresets/composed',
   'agentPresets/label',
+  'agentPresets/select',
   'permissionPresets/catalog',
   'sessionStatus/follow',
   'sessionStatus/mark',
@@ -449,6 +536,7 @@ export function createMultiuserRemoteAccessPolicy(
   repo: MultiuserRepository,
   quotaGuard: QuotaGuard,
   workspaceService?: UserWorkspaceService,
+  maxUploadBytes: number = DEFAULT_MAX_UPLOAD_BYTES,
 ): DshRemoteAccessPolicy {
   return {
     bindings(principal): readonly DshRemoteAccessBinding[] {
@@ -469,6 +557,10 @@ export function createMultiuserRemoteAccessPolicy(
             if (BLOCKED_ACTIONS_FOR_USER.has(action)) {
               return { kind: 'deny', reason: 'forbidden-for-user' };
             }
+            const presetCheck = validateAgentPresetForUser(action, args);
+            if (presetCheck.kind === 'deny') return presetCheck;
+            const uploadCheck = validateUploadSizeRpcArgs(action, args, maxUploadBytes);
+            if (uploadCheck.kind === 'deny') return uploadCheck;
             if (QUOTA_SENSITIVE_ACTIONS.has(action)) {
               const quota = quotaGuard.check(userId);
               if (!quota.allowed) {
@@ -493,6 +585,10 @@ export function createMultiuserRemoteAccessPolicy(
           role: OWNED_WORKSPACE_ROLE,
           resource: { kind: 'workspace', id: ownedWorkspaceId },
           condition({ action, args }) {
+            const presetCheck = validateAgentPresetForUser(action, args);
+            if (presetCheck.kind === 'deny') return presetCheck;
+            const uploadCheck = validateUploadSizeRpcArgs(action, args, maxUploadBytes);
+            if (uploadCheck.kind === 'deny') return uploadCheck;
             if (QUOTA_SENSITIVE_ACTIONS.has(action)) {
               const quota = quotaGuard.check(userId);
               if (!quota.allowed) {
@@ -517,6 +613,10 @@ export function createMultiuserRemoteAccessPolicy(
           role: OWNED_SESSION_ROLE,
           resource: { kind: 'session', id: sessionId },
           condition({ action, args }) {
+            const presetCheck = validateAgentPresetForUser(action, args);
+            if (presetCheck.kind === 'deny') return presetCheck;
+            const uploadCheck = validateUploadSizeRpcArgs(action, args, maxUploadBytes);
+            if (uploadCheck.kind === 'deny') return uploadCheck;
             if (QUOTA_SENSITIVE_ACTIONS.has(action)) {
               const quota = quotaGuard.check(userId);
               if (!quota.allowed) {

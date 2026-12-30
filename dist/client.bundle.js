@@ -346,12 +346,7 @@
                         method: 'POST',
                         body: JSON.stringify({
                             name,
-                            description: '自定义角色与沙箱授权组',
-                            pluginGrants: [
-                                { pluginId: 'tool-todo', allowedTools: '*' },
-                                { pluginId: 'tool-goal', allowedTools: '*' },
-                                { pluginId: 'user-questions', allowedTools: '*' },
-                            ],
+                            description: '自定义角色与沙箱授权组（默认含全部内置基础与沙箱插件，不含联网搜索与第三方扩展）',
                         }),
                     });
                     ctx.setSelectedGroup(res.group.id);
@@ -1280,25 +1275,73 @@
             let advancedOpen = false;
             let activeFilter = 'all';
             let searchQuery = '';
+            const policyNotice = (0, theme_js_1.el)('div', {
+                className: 'dsh-mu-card',
+                style: 'padding:10px 14px;margin-bottom:12px;font-size:12.5px;line-height:1.5;border-color:rgba(37,99,235,0.28);background:var(--mu-primary-soft);color:var(--mu-text-2);',
+                text: '默认策略：除第三方插件外，内置基础对话与沙箱隔离插件默认全部授权；联网搜索保留为独立授权模块（默认不开启）；第三方/MCP 插件默认禁授，需管理员逐项审核勾选。',
+            });
+            container.appendChild(policyNotice);
             const groupDefs = [
-                { id: 'basic_chat', title: '基础对话能力', desc: '待办追踪、长任务目标与交互追问（纯会话态）', tone: 'success', tag: '低风险' },
-                { id: 'sandbox_exec', title: '沙箱文件与脚本执行', desc: '在专属 Bubblewrap / Landlock 沙箱内读写文件与执行命令', tone: 'primary', tag: '沙箱隔离' },
-                { id: 'network_web', title: '联网检索与网页抓取', desc: '发起外部 HTTP/HTTPS 搜索与网页读取（建议配合代理防 SSRF）', tone: 'warning', tag: '联网风险' },
-                { id: 'third_party_mcp', title: '第三方扩展与 MCP', desc: '经管理员审核的外部 MCP 工具包与数据库顾问扩展', tone: 'warning', tag: '外部扩展' },
+                {
+                    id: 'basic_chat',
+                    matchGroups: ['basic_chat'],
+                    title: '基础对话能力',
+                    desc: '待办追踪、长任务目标、互动追问与只读会话检索（默认全开，纯会话态）',
+                    tone: 'success',
+                    tag: '默认授权',
+                },
+                {
+                    id: 'sandbox_exec',
+                    matchGroups: ['sandbox_exec'],
+                    title: '沙箱文件与脚本执行',
+                    desc: '专属 Bubblewrap / Landlock 沙箱内读写文件、图片、办公文档与执行命令（默认全开）',
+                    tone: 'primary',
+                    tag: '默认授权 · 沙箱隔离',
+                },
+                {
+                    id: 'network_web',
+                    matchGroups: ['network_web'],
+                    title: '联网搜索与网页抓取（独立授权模块）',
+                    desc: '发起外部 HTTP/HTTPS 搜索与网页读取，独立于基础能力之外单独授权（建议配合代理防 SSRF）',
+                    tone: 'warning',
+                    tag: '独立授权',
+                    showPluginChips: true,
+                },
+                {
+                    id: 'third_party_mcp',
+                    matchGroups: ['third_party_mcp', 'unclassified'],
+                    title: '第三方插件与 MCP 扩展',
+                    desc: '外部 MCP 工具包、数据库顾问与未登记扩展，默认不授权，需管理员审核后逐项开启',
+                    tone: 'danger',
+                    tag: '默认禁授 · 需审核',
+                },
             ];
             // Quick Presets Row
             const presetGrid = (0, theme_js_1.el)('div', {
                 style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px;margin-bottom:14px;',
             });
             const presets = [
-                { groups: ['basic_chat'], title: '纯对话基础模板', desc: '一键仅勾选低风险基础对话插件' },
-                { groups: ['basic_chat', 'sandbox_exec'], title: '沙箱研发模板', desc: '基础对话 + 隔离沙箱文件与终端能力' },
-                { groups: ['basic_chat', 'sandbox_exec', 'network_web'], title: '全功能办公研发模板', desc: '基础对话 + 沙箱执行 + 联网检索' },
+                {
+                    groups: ['basic_chat', 'sandbox_exec'],
+                    title: '默认标准模板（全内置基础 + 沙箱）',
+                    desc: '除第三方与联网搜索外，一键授权全部内置基础与沙箱插件',
+                    highlight: true,
+                },
+                {
+                    groups: ['basic_chat', 'sandbox_exec', 'network_web'],
+                    title: '全内置 + 联网搜索模板',
+                    desc: '内置基础与沙箱能力 + 开启独立联网搜索模块',
+                },
+                {
+                    groups: ['basic_chat'],
+                    title: '纯对话基础模板（仅基础对话）',
+                    desc: '仅勾选低风险基础对话插件，禁用沙箱与联网',
+                },
             ];
             for (const pr of presets) {
                 const pBtn = (0, theme_js_1.el)('button', {
                     className: 'dsh-mu-card',
-                    style: 'text-align:left;cursor:pointer;padding:11px 14px;display:flex;flex-direction:column;gap:3px;',
+                    style: `text-align:left;cursor:pointer;padding:11px 14px;display:flex;flex-direction:column;gap:3px;${pr.highlight ? 'border-color:var(--mu-primary);background:var(--mu-primary-soft);' : ''}`,
                 });
                 pBtn.type = 'button';
                 pBtn.append((0, theme_js_1.el)('span', { style: 'font-size:13px;font-weight:700;', text: pr.title }), (0, theme_js_1.el)('span', { style: 'font-size:11.5px;color:var(--mu-muted);', text: pr.desc }));
@@ -1415,7 +1458,7 @@
             const renderCaps = () => {
                 capsGrid.replaceChildren();
                 for (const gd of groupDefs) {
-                    const items = businessPlugins.filter((p) => p.group === gd.id && p.grantable);
+                    const items = businessPlugins.filter((p) => p.grantable && p.group && gd.matchGroups.includes(p.group));
                     const checkedCount = items.filter((p) => workingGrants.has(p.id)).length;
                     const isAll = items.length > 0 && checkedCount === items.length;
                     const isPart = checkedCount > 0 && checkedCount < items.length;
@@ -1428,7 +1471,7 @@
                     const tLine = (0, theme_js_1.el)('div', { style: 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;' });
                     tLine.append((0, theme_js_1.el)('span', { style: 'font-size:13.5px;font-weight:700;', text: gd.title }), (0, theme_js_1.makeBadge)(gd.tag, gd.tone));
                     tLeft.append(tLine, (0, theme_js_1.el)('div', { style: 'font-size:12px;color:var(--mu-muted);line-height:1.45;', text: gd.desc }));
-                    const sw = (0, theme_js_1.el)('label', { style: 'display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:12px;font-weight:600;' });
+                    const sw = (0, theme_js_1.el)('label', { style: 'display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-size:12px;font-weight:600;flex-shrink:0;' });
                     const cb = document.createElement('input');
                     cb.type = 'checkbox';
                     cb.checked = isAll;
@@ -1450,6 +1493,21 @@
                     sw.append(cb, (0, theme_js_1.el)('span', { text: `${checkedCount}/${items.length}` }));
                     top.append(tLeft, sw);
                     card.appendChild(top);
+                    if (gd.showPluginChips && items.length > 0) {
+                        const chipRow = (0, theme_js_1.el)('div', { style: 'display:flex;flex-wrap:wrap;gap:5px;padding-top:4px;border-top:1px dashed var(--mu-border);' });
+                        for (const item of items) {
+                            const on = workingGrants.has(item.id);
+                            const chip = (0, theme_js_1.el)('code', {
+                                className: 'dsh-mu-code',
+                                style: on
+                                    ? 'background:var(--mu-warning-soft);color:var(--mu-warning);font-weight:600;'
+                                    : 'opacity:0.75;',
+                                text: item.id,
+                            });
+                            chipRow.appendChild(chip);
+                        }
+                        card.appendChild(chipRow);
+                    }
                     capsGrid.appendChild(card);
                 }
             };
@@ -2434,7 +2492,9 @@
         Object.defineProperty(exports, "openAdminPanel", { enumerable: true, get: function () { return panel_js_1.openAdminPanel; } });
         const password_modal_js_1 = require("./login/password-modal.js");
         Object.defineProperty(exports, "openPasswordModal", { enumerable: true, get: function () { return password_modal_js_1.openPasswordModal; } });
+        const mode_switcher_js_1 = require("./ui/mode-switcher.js");
         const theme_js_1 = require("./ui/theme.js");
+        const upload_limit_guard_js_1 = require("./ui/upload-limit-guard.js");
         const drawer_js_1 = require("./workspace/drawer.js");
         Object.defineProperty(exports, "openWorkspaceDrawer", { enumerable: true, get: function () { return drawer_js_1.openWorkspaceDrawer; } });
         exports.name = 'dsh-plugin-multiuser-client';
@@ -2460,6 +2520,7 @@
                     mustChangePassword: Boolean(data.user.mustChangePassword),
                     dailyTokenLimit: data.effective?.dailyTokenLimit ?? data.user.dailyTokenLimit ?? 0,
                     expiresAt: data.user.expiresAt ?? null,
+                    maxUploadBytes: data.maxUploadBytes,
                     uiFlags: data.uiFlags,
                 };
             }
@@ -2483,12 +2544,15 @@
             [data-plugin-id="ui-plugin-market"],
             [data-settings-section="models"],
             [data-settings-section="credentials"],
+            [data-settings-section="agent-presets"],
             [data-testid="nav-plugins"],
             [data-testid="nav-plugin-market"],
             [data-testid="settings-models"],
             [data-testid="exec-host-selector"],
             a[href*="/plugins"],
-            a[href*="/settings/models"] {
+            a[href*="/settings/models"],
+            [data-slot="conversation.hero.agentPreset"] > *:not([data-mu-mode-bar]),
+            [data-slot="conversation.input.left"] [data-plugin*="ui-agent-preset"][data-slot-item] > *:not([data-mu-mode-bar]) {
               display: none !important;
             }
           `;
@@ -2694,6 +2758,9 @@
                 cleanup?.();
                 const styleEl = injectProjectionStyles(snapshot);
                 const unmountFooter = mountSidebarUserFooter(snapshot);
+                const maxUploadBytes = snapshot.maxUploadBytes ?? 45 * 1024 * 1024;
+                const unmountUploadGuard = (0, upload_limit_guard_js_1.mountUploadSizeLimitGuard)(maxUploadBytes);
+                const unmountModeSwitcher = (0, mode_switcher_js_1.mountGeminiModeSwitcher)(snapshot, ctx);
                 const onKeyDown = (ev) => {
                     if (snapshot.uiFlags.showAdminPanel && ev.altKey && ev.shiftKey && ev.code === 'KeyM') {
                         ev.preventDefault();
@@ -2708,6 +2775,8 @@
                     window.removeEventListener('keydown', onKeyDown);
                     styleEl?.remove();
                     unmountFooter();
+                    unmountUploadGuard();
+                    unmountModeSwitcher();
                 };
             };
             const boot = () => {
@@ -2845,6 +2914,359 @@
                     submitBtn.disabled = false;
                 }
             });
+        }
+      },
+      "client/ui/mode-switcher.js": function (exports, require, module) {
+        "use strict";
+        Object.defineProperty(exports, "__esModule", { value: true });
+        exports.mountGeminiModeSwitcher = mountGeminiModeSwitcher;
+        const theme_js_1 = require("./theme.js");
+        const upload_limit_guard_js_1 = require("./upload-limit-guard.js");
+        function makeModeSvg(pathD, size = 13) {
+            const ns = 'http://www.w3.org/2000/svg';
+            const svg = document.createElementNS(ns, 'svg');
+            svg.setAttribute('width', String(size));
+            svg.setAttribute('height', String(size));
+            svg.setAttribute('viewBox', '0 0 24 24');
+            svg.setAttribute('fill', 'none');
+            svg.setAttribute('stroke', 'currentColor');
+            svg.setAttribute('stroke-width', '2');
+            svg.setAttribute('stroke-linecap', 'round');
+            svg.setAttribute('stroke-linejoin', 'round');
+            svg.setAttribute('class', 'dsh-mu-mode-icon');
+            const p = document.createElementNS(ns, 'path');
+            p.setAttribute('d', pathD);
+            svg.appendChild(p);
+            return svg;
+        }
+        function createModeBar(compact, onPick) {
+            const root = document.createElement('div');
+            root.className = 'dsh-mu-root dsh-mu-mode-bar';
+            root.setAttribute('data-mu-mode-bar', compact ? 'composer' : 'hero');
+            if (compact)
+                root.setAttribute('data-compact', 'true');
+            root.setAttribute('role', 'radiogroup');
+            root.setAttribute('aria-label', '会话模式切换');
+            const slider = document.createElement('div');
+            slider.className = 'dsh-mu-mode-slider';
+            slider.setAttribute('aria-hidden', 'true');
+            const chatBtn = document.createElement('button');
+            chatBtn.type = 'button';
+            chatBtn.className = 'dsh-mu-mode-btn';
+            chatBtn.setAttribute('role', 'radio');
+            chatBtn.setAttribute('data-mode', 'chat');
+            chatBtn.title = '聊天模式：轻量对话体验，不读写工作区文件，也不运行命令';
+            chatBtn.append(makeModeSvg('M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z', compact ? 12 : 13), Object.assign(document.createElement('span'), { textContent: '聊天模式' }));
+            chatBtn.addEventListener('click', (ev) => {
+                ev.stopPropagation();
+                onPick('chat');
+            });
+            const taskBtn = document.createElement('button');
+            taskBtn.type = 'button';
+            taskBtn.className = 'dsh-mu-mode-btn';
+            taskBtn.setAttribute('role', 'radio');
+            taskBtn.setAttribute('data-mode', 'standard');
+            taskBtn.title = '任务模式：可使用隔离沙箱文件、代码编辑与终端命令完成复杂任务';
+            taskBtn.append(makeModeSvg('M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3z', compact ? 12 : 13), Object.assign(document.createElement('span'), { textContent: '任务模式' }));
+            taskBtn.addEventListener('click', (ev) => {
+                ev.stopPropagation();
+                onPick('standard');
+            });
+            root.append(slider, chatBtn, taskBtn);
+            return { root, slider, chatBtn, taskBtn, compact };
+        }
+        function positionSlider(inst, active) {
+            const target = active === 'chat' ? inst.chatBtn : inst.taskBtn;
+            const pad = inst.compact ? 2 : 3;
+            const width = target.offsetWidth;
+            const left = target.offsetLeft;
+            if (width > 0) {
+                inst.slider.style.width = `${width}px`;
+                inst.slider.style.transform = `translateX(${Math.max(0, left - pad)}px)`;
+                inst.slider.style.opacity = '1';
+            }
+        }
+        /**
+         * Gemini-style left-right direct-click mode switcher (`聊天模式` | `任务模式`)
+         * mounted strictly for regular users (`role === 'user'`).
+         *
+         * Visually replaces DSH's native dropdown picker in both Hero
+         * (`[data-slot="conversation.hero.agentPreset"]`) and Composer
+         * (`[data-slot="conversation.input.left"] [data-plugin*="ui-agent-preset"]`),
+         * synchronizing live session state & switching via `ctx.remote.agentPresets.select`.
+         */
+        function mountGeminiModeSwitcher(snapshot, clientCtx) {
+            if (snapshot.role !== 'user' || typeof document === 'undefined') {
+                return () => { };
+            }
+            (0, theme_js_1.ensureDesignSystemStyles)();
+            let disposed = false;
+            let activeMode = 'standard';
+            let defaultMode = 'standard';
+            let stagedMode;
+            let busy = false;
+            let locked = false;
+            let lastComposedSessionId;
+            let sessionsSvc;
+            let agentPresetsRemote;
+            let unsubSessions;
+            const instances = new Set();
+            const findCurrentSession = () => {
+                const byId = sessionsSvc?.list?.getSnapshot().byId;
+                if (!byId)
+                    return undefined;
+                const composerCard = document.querySelector('[data-composer-card][data-composer-session]');
+                const cardSid = composerCard?.getAttribute('data-composer-session')?.trim();
+                if (cardSid && byId[cardSid]) {
+                    return byId[cardSid];
+                }
+                const all = Object.values(byId);
+                const main = all.find((s) => (s.retainedBy?.mainView ?? 0) > 0);
+                return main ?? all.find((s) => s.blank === true);
+            };
+            const renderState = () => {
+                for (const inst of [...instances]) {
+                    if (!inst.root.isConnected) {
+                        instances.delete(inst);
+                        continue;
+                    }
+                    inst.chatBtn.setAttribute('aria-checked', activeMode === 'chat' ? 'true' : 'false');
+                    inst.taskBtn.setAttribute('aria-checked', activeMode === 'standard' ? 'true' : 'false');
+                    inst.chatBtn.disabled = busy || locked;
+                    inst.taskBtn.disabled = busy || locked;
+                    if (locked) {
+                        inst.root.setAttribute('data-locked', 'true');
+                        inst.root.title = '当前会话已开始对话，模式已锁定（新建会话可重新选择）';
+                    }
+                    else {
+                        inst.root.removeAttribute('data-locked');
+                        inst.root.removeAttribute('title');
+                    }
+                    if (busy)
+                        inst.root.setAttribute('data-busy', 'true');
+                    else
+                        inst.root.removeAttribute('data-busy');
+                    positionSlider(inst, activeMode);
+                }
+            };
+            const commitPreset = async (sessionId, mode, prevMode) => {
+                if (!agentPresetsRemote?.select)
+                    return;
+                busy = true;
+                activeMode = mode;
+                renderState();
+                try {
+                    const res = await agentPresetsRemote.select(sessionId, mode);
+                    if (!res?.ok) {
+                        activeMode = prevMode;
+                        const reason = res?.error?.details?.reason ?? res?.error?.message ?? '服务拒绝切换';
+                        (0, upload_limit_guard_js_1.showFloatingToast)(`无法切换至「${mode === 'chat' ? '聊天模式' : '任务模式'}」：${reason}`, 'warning');
+                    }
+                    else if (res.value === 'chat' || res.value === 'standard') {
+                        activeMode = res.value;
+                    }
+                }
+                catch (err) {
+                    activeMode = prevMode;
+                    (0, upload_limit_guard_js_1.showFloatingToast)(`无法切换至「${mode === 'chat' ? '聊天模式' : '任务模式'}」：${err instanceof Error ? err.message : String(err)}`, 'warning');
+                }
+                finally {
+                    busy = false;
+                    renderState();
+                }
+            };
+            const handlePick = (target) => {
+                if (busy || disposed)
+                    return;
+                if (locked) {
+                    (0, upload_limit_guard_js_1.showFloatingToast)('当前会话已开始对话，模式已锁定；请新建会话后选择模式', 'warning');
+                    return;
+                }
+                const session = findCurrentSession();
+                if (session) {
+                    const isSelectable = session.blank === true ||
+                        session.projectionValues?.sessionListMetadata?.blank === true ||
+                        session.projectionValues?.agentPresetSelectable === true;
+                    if (!isSelectable) {
+                        locked = true;
+                        renderState();
+                        (0, upload_limit_guard_js_1.showFloatingToast)('当前会话已开始对话，模式已锁定；请新建会话后选择模式', 'warning');
+                        return;
+                    }
+                    const prev = activeMode;
+                    if (prev === target && !stagedMode)
+                        return;
+                    stagedMode = undefined;
+                    if (agentPresetsRemote?.select) {
+                        void commitPreset(session.id, target, prev);
+                    }
+                    else {
+                        activeMode = target;
+                        renderState();
+                    }
+                    return;
+                }
+                stagedMode = target;
+                activeMode = target;
+                renderState();
+            };
+            const syncFromSession = () => {
+                if (disposed || busy)
+                    return;
+                const session = findCurrentSession();
+                if (!session) {
+                    locked = false;
+                    activeMode = stagedMode ?? defaultMode;
+                    renderState();
+                    return;
+                }
+                const selectable = session.blank === true ||
+                    session.projectionValues?.sessionListMetadata?.blank === true ||
+                    session.projectionValues?.agentPresetSelectable === true;
+                locked = !selectable;
+                const recorded = session.projectionValues?.agentPreset;
+                if (recorded === 'chat' || recorded === 'standard') {
+                    if (stagedMode && session.blank === true && stagedMode !== recorded && agentPresetsRemote?.select) {
+                        const next = stagedMode;
+                        stagedMode = undefined;
+                        void commitPreset(session.id, next, recorded);
+                        return;
+                    }
+                    if (!stagedMode || session.blank !== true) {
+                        activeMode = recorded;
+                    }
+                    renderState();
+                    return;
+                }
+                if (stagedMode && session.blank === true && agentPresetsRemote?.select) {
+                    const next = stagedMode;
+                    stagedMode = undefined;
+                    void commitPreset(session.id, next, activeMode);
+                    return;
+                }
+                if (session.id !== lastComposedSessionId && agentPresetsRemote?.composed) {
+                    lastComposedSessionId = session.id;
+                    void agentPresetsRemote
+                        .composed(session.id)
+                        .then((res) => {
+                        if (disposed || findCurrentSession()?.id !== session.id)
+                            return;
+                        if (res?.ok && (res.value === 'chat' || res.value === 'standard')) {
+                            activeMode = res.value;
+                            renderState();
+                        }
+                    })
+                        .catch(() => { });
+                }
+                renderState();
+            };
+            const attachToHosts = () => {
+                if (disposed)
+                    return;
+                // 1. Hero view host slot (`conversation.hero.agentPreset`)
+                const heroSlot = document.querySelector('[data-slot="conversation.hero.agentPreset"]');
+                if (heroSlot && !heroSlot.querySelector('[data-mu-mode-bar="hero"]')) {
+                    const inst = createModeBar(false, handlePick);
+                    heroSlot.appendChild(inst.root);
+                    instances.add(inst);
+                    window.requestAnimationFrame(() => positionSlider(inst, activeMode));
+                }
+                // 2. Composer tool row host slot (`conversation.input.left` when DSH's preset chip renders)
+                const inputLeft = document.querySelector('[data-slot="conversation.input.left"]');
+                if (inputLeft) {
+                    const presetItem = inputLeft.querySelector('[data-plugin*="ui-agent-preset"][data-slot-item]');
+                    const hasNativeChip = Boolean(presetItem?.querySelector('button:not(.dsh-mu-mode-btn)'));
+                    const existingComposer = inputLeft.querySelector('[data-mu-mode-bar="composer"]');
+                    if (hasNativeChip && presetItem && !existingComposer) {
+                        const inst = createModeBar(true, handlePick);
+                        presetItem.appendChild(inst.root);
+                        instances.add(inst);
+                        window.requestAnimationFrame(() => positionSlider(inst, activeMode));
+                    }
+                    else if (!hasNativeChip && existingComposer) {
+                        existingComposer.remove();
+                    }
+                }
+                syncFromSession();
+            };
+            // Wire into DSH client Cordis context if available (optional & fail-safe)
+            const wireServices = (targetCtx) => {
+                const s = targetCtx.get?.('sessions');
+                const r = targetCtx.get?.('remote');
+                if (s)
+                    sessionsSvc = s;
+                if (r?.agentPresets)
+                    agentPresetsRemote = r.agentPresets;
+                if (sessionsSvc?.list && !unsubSessions) {
+                    unsubSessions = sessionsSvc.list.subscribe(() => {
+                        syncFromSession();
+                    });
+                }
+                if (agentPresetsRemote?.list) {
+                    void agentPresetsRemote
+                        .list()
+                        .then((res) => {
+                        if (disposed || !res?.ok)
+                            return;
+                        const def = res.value?.presets?.find((p) => p.isDefault)?.id;
+                        if (def === 'chat' || def === 'standard') {
+                            defaultMode = def;
+                            if (!findCurrentSession() && !stagedMode) {
+                                activeMode = def;
+                                renderState();
+                            }
+                        }
+                    })
+                        .catch(() => { });
+                }
+                syncFromSession();
+            };
+            if (clientCtx?.inject) {
+                try {
+                    clientCtx.inject(['sessions', 'remote', 'remote:agentPresets'], (child) => {
+                        if (!disposed)
+                            wireServices(child);
+                    });
+                }
+                catch {
+                    // Fallback: try direct getters if inject rejects
+                    if (clientCtx.get)
+                        wireServices(clientCtx);
+                }
+            }
+            else if (clientCtx?.get) {
+                wireServices(clientCtx);
+            }
+            attachToHosts();
+            let rafScheduled = false;
+            const domObserver = typeof MutationObserver !== 'undefined'
+                ? new MutationObserver(() => {
+                    if (rafScheduled || disposed)
+                        return;
+                    rafScheduled = true;
+                    window.requestAnimationFrame(() => {
+                        rafScheduled = false;
+                        attachToHosts();
+                    });
+                })
+                : null;
+            domObserver?.observe(document.body, { childList: true, subtree: true });
+            const onResize = () => {
+                for (const inst of instances) {
+                    if (inst.root.isConnected)
+                        positionSlider(inst, activeMode);
+                }
+            };
+            window.addEventListener('resize', onResize);
+            return () => {
+                disposed = true;
+                unsubSessions?.();
+                domObserver?.disconnect();
+                window.removeEventListener('resize', onResize);
+                for (const inst of instances)
+                    inst.root.remove();
+                instances.clear();
+            };
         }
       },
       "client/ui/theme.js": function (exports, require, module) {
@@ -3368,6 +3790,152 @@
               justify-content: center;
               border-radius: var(--dsw-radius-md, 10px);
             }
+
+            /* ---- Gemini-style Left-Right Direct-Click Mode Switcher (聊天模式 | 任务模式) ---- */
+            .dsh-mu-mode-bar {
+              position: relative;
+              display: inline-flex;
+              align-items: center;
+              padding: 3px;
+              border-radius: 999px;
+              background: var(--dsw-alias-interactive-bg-hover, rgba(148, 163, 184, 0.14));
+              border: 1px solid var(--dsw-alias-border-subtle, var(--mu-border));
+              box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.04);
+              user-select: none;
+              vertical-align: middle;
+              flex: none;
+              height: 32px;
+              isolation: isolate;
+              transition: opacity 0.16s ease, border-color 0.16s ease;
+            }
+            .dsh-mu-mode-bar[data-compact="true"] {
+              height: 28px;
+              padding: 2px;
+            }
+            .dsh-mu-mode-bar[data-locked="true"] {
+              opacity: 0.72;
+            }
+            .dsh-mu-mode-bar[data-busy="true"] {
+              opacity: 0.68;
+              pointer-events: none;
+            }
+            .dsh-mu-mode-slider {
+              position: absolute;
+              top: 3px;
+              left: 3px;
+              bottom: 3px;
+              border-radius: 999px;
+              background: var(--dsw-alias-bg-elevated, var(--mu-bg));
+              border: 1px solid rgba(59, 130, 246, 0.24);
+              box-shadow: 0 1px 4px rgba(15, 23, 42, 0.10), 0 0 0 0.5px rgba(59, 130, 246, 0.08);
+              transition: transform 220ms cubic-bezier(0.2, 0, 0, 1), width 220ms cubic-bezier(0.2, 0, 0, 1);
+              z-index: 0;
+              pointer-events: none;
+            }
+            .dsh-mu-mode-bar[data-compact="true"] .dsh-mu-mode-slider {
+              top: 2px;
+              left: 2px;
+              bottom: 2px;
+            }
+            @media (prefers-color-scheme: dark) {
+              .dsh-mu-mode-bar {
+                background: var(--dsw-alias-interactive-bg-hover, rgba(148, 163, 184, 0.12));
+                border-color: var(--dsw-alias-border-subtle, rgba(148, 163, 184, 0.18));
+              }
+              .dsh-mu-mode-slider {
+                background: var(--dsw-alias-bg-elevated, #1e293b);
+                border-color: rgba(96, 165, 250, 0.34);
+                box-shadow: 0 1px 6px rgba(0, 0, 0, 0.36);
+              }
+            }
+            .dsh-mu-mode-btn {
+              position: relative;
+              z-index: 1;
+              display: inline-flex;
+              align-items: center;
+              justify-content: center;
+              gap: 5px;
+              height: 100%;
+              padding: 0 12px;
+              border: none;
+              border-radius: 999px;
+              background: transparent;
+              color: var(--dsw-alias-label-secondary, var(--mu-muted));
+              font-size: 12.5px;
+              font-weight: 500;
+              line-height: 1;
+              white-space: nowrap;
+              cursor: pointer;
+              outline: none;
+              transition: color 180ms ease;
+            }
+            .dsh-mu-mode-bar[data-compact="true"] .dsh-mu-mode-btn {
+              padding: 0 9px;
+              font-size: 12px;
+              gap: 4px;
+            }
+            .dsh-mu-mode-btn:hover:not(:disabled):not([aria-checked="true"]) {
+              color: var(--dsw-alias-label-primary, var(--mu-text));
+            }
+            .dsh-mu-mode-btn[aria-checked="true"] {
+              color: var(--dsw-alias-label-primary, var(--mu-text));
+              font-weight: 600;
+            }
+            .dsh-mu-mode-btn[aria-checked="true"] .dsh-mu-mode-icon {
+              color: var(--dsw-alias-state-business-primary, var(--mu-primary));
+            }
+            .dsh-mu-mode-btn:focus-visible {
+              box-shadow: 0 0 0 2px var(--dsw-focus-ring-color, var(--mu-primary));
+            }
+            .dsh-mu-mode-btn:disabled {
+              cursor: default;
+            }
+            .dsh-mu-mode-icon {
+              flex: none;
+              transition: color 180ms ease;
+            }
+            @media (prefers-reduced-motion: reduce) {
+              .dsh-mu-mode-slider,
+              .dsh-mu-mode-btn,
+              .dsh-mu-mode-icon {
+                transition: none;
+              }
+            }
+
+            /* ---- Floating UX Toast (Upload limit guard & Mode switcher refusal) ---- */
+            .dsh-mu-float-toast {
+              position: fixed;
+              z-index: 2147483000;
+              display: inline-flex;
+              align-items: center;
+              gap: 8px;
+              max-width: min(92vw, 480px);
+              padding: 9px 14px;
+              border-radius: 12px;
+              background: var(--mu-bg);
+              color: var(--mu-text);
+              border: 1px solid rgba(220, 38, 38, 0.36);
+              box-shadow: 0 12px 32px rgba(15, 23, 42, 0.22);
+              font-size: 12.5px;
+              font-weight: 500;
+              line-height: 1.45;
+              pointer-events: none;
+              transform: translateX(-50%);
+              animation: dsh-mu-toast-in 160ms cubic-bezier(0.2, 0, 0, 1) both;
+            }
+            .dsh-mu-float-toast[data-tone="warning"] {
+              border-color: rgba(217, 119, 6, 0.42);
+            }
+            @keyframes dsh-mu-toast-in {
+              from {
+                opacity: 0;
+                transform: translateX(-50%) translateY(6px);
+              }
+              to {
+                opacity: 1;
+                transform: translateX(-50%) translateY(0);
+              }
+            }
           `;
             document.head.appendChild(style);
         }
@@ -3434,6 +4002,133 @@
             if (!ts || !Number.isFinite(ts))
                 return '-';
             return new Date(ts).toLocaleString('zh-CN', { hour12: false });
+        }
+      },
+      "client/ui/upload-limit-guard.js": function (exports, require, module) {
+        "use strict";
+        Object.defineProperty(exports, "__esModule", { value: true });
+        exports.showFloatingToast = showFloatingToast;
+        exports.mountUploadSizeLimitGuard = mountUploadSizeLimitGuard;
+        const theme_js_1 = require("./theme.js");
+        let toastTimer;
+        function showFloatingToast(message, tone = 'danger') {
+            if (typeof document === 'undefined')
+                return;
+            (0, theme_js_1.ensureDesignSystemStyles)();
+            const existing = document.getElementById('dsh-mu-float-toast');
+            if (existing)
+                existing.remove();
+            if (toastTimer !== undefined) {
+                window.clearTimeout(toastTimer);
+                toastTimer = undefined;
+            }
+            const toast = document.createElement('div');
+            toast.id = 'dsh-mu-float-toast';
+            toast.className = 'dsh-mu-root dsh-mu-float-toast';
+            toast.setAttribute('role', 'alert');
+            toast.setAttribute('data-tone', tone);
+            const dot = document.createElement('span');
+            dot.style.cssText = `width:8px;height:8px;border-radius:999px;flex:none;background:${tone === 'warning' ? 'var(--mu-warning)' : 'var(--mu-danger)'};`;
+            const text = document.createElement('span');
+            text.textContent = message;
+            toast.append(dot, text);
+            const composerCard = document.querySelector('[data-composer-card]');
+            if (composerCard) {
+                const rect = composerCard.getBoundingClientRect();
+                const left = Math.max(24, Math.min(window.innerWidth - 24, rect.left + rect.width / 2));
+                const top = Math.max(16, rect.top - 52);
+                toast.style.left = `${left}px`;
+                toast.style.top = `${top}px`;
+            }
+            else {
+                toast.style.left = '50%';
+                toast.style.top = '24px';
+            }
+            document.body.appendChild(toast);
+            toastTimer = window.setTimeout(() => {
+                toast.remove();
+                toastTimer = undefined;
+            }, 4200);
+        }
+        function formatLimitLabelMb(maxBytes) {
+            const mb = maxBytes / (1024 * 1024);
+            return Number.isInteger(mb) ? `${mb} MB` : `${mb.toFixed(1)} MB`;
+        }
+        function findOversizedFile(files, maxUploadBytes) {
+            for (const file of files) {
+                if (file && typeof file.size === 'number' && file.size >= maxUploadBytes) {
+                    return file;
+                }
+            }
+            return undefined;
+        }
+        /**
+         * Capture-phase global browser upload size guard enforcing `< maxUploadBytes`
+         * (default `< 45 MB`) across ALL modes and ALL roles (both regular users and admins).
+         */
+        function mountUploadSizeLimitGuard(maxUploadBytes) {
+            if (typeof document === 'undefined' || !Number.isFinite(maxUploadBytes) || maxUploadBytes <= 0) {
+                return () => { };
+            }
+            const limitLabel = formatLimitLabelMb(maxUploadBytes);
+            const rejectOversized = (ev, file) => {
+                ev.preventDefault();
+                ev.stopImmediatePropagation();
+                const name = file.name || '未命名文件';
+                showFloatingToast(`文件「${name}」(${(0, theme_js_1.formatBytes)(file.size)}) 超出大小限制，所有模式仅支持上传小于 ${limitLabel} 的文件`, 'danger');
+            };
+            const onChange = (ev) => {
+                const target = ev.target;
+                if (!(target instanceof HTMLInputElement) || target.type !== 'file')
+                    return;
+                const files = target.files;
+                if (!files || files.length === 0)
+                    return;
+                const oversized = findOversizedFile(Array.from(files), maxUploadBytes);
+                if (oversized) {
+                    target.value = '';
+                    rejectOversized(ev, oversized);
+                }
+            };
+            const onDrop = (ev) => {
+                const dt = ev.dataTransfer;
+                if (!dt?.files || dt.files.length === 0)
+                    return;
+                const oversized = findOversizedFile(Array.from(dt.files), maxUploadBytes);
+                if (oversized) {
+                    rejectOversized(ev, oversized);
+                }
+            };
+            const onPaste = (ev) => {
+                const cd = ev.clipboardData;
+                if (!cd)
+                    return;
+                const candidates = [];
+                if (cd.files && cd.files.length > 0) {
+                    candidates.push(...Array.from(cd.files));
+                }
+                if (cd.items && cd.items.length > 0) {
+                    for (const item of Array.from(cd.items)) {
+                        if (item.kind === 'file') {
+                            const f = item.getAsFile();
+                            if (f)
+                                candidates.push(f);
+                        }
+                    }
+                }
+                const oversized = findOversizedFile(candidates, maxUploadBytes);
+                if (oversized) {
+                    rejectOversized(ev, oversized);
+                }
+            };
+            document.addEventListener('change', onChange, true);
+            document.addEventListener('drop', onDrop, true);
+            document.addEventListener('paste', onPaste, true);
+            return () => {
+                document.removeEventListener('change', onChange, true);
+                document.removeEventListener('drop', onDrop, true);
+                document.removeEventListener('paste', onPaste, true);
+            };
         }
       },
       "client/workspace/drawer.js": function (exports, require, module) {
@@ -3588,13 +4283,21 @@
                         });
                         fBtns.appendChild(upDirBtn);
                     }
+                    const maxUploadBytes = globalThis.__DSH_MULTIUSER__?.maxUploadBytes ??
+                        45 * 1024 * 1024;
+                    const limitLabel = (0, theme_js_1.formatBytes)(maxUploadBytes);
                     const fileInput = document.createElement('input');
                     fileInput.type = 'file';
                     fileInput.style.display = 'none';
                     fileInput.addEventListener('change', async () => {
                         const file = fileInput.files?.[0];
+                        fileInput.value = '';
                         if (!file)
                             return;
+                        if (file.size >= maxUploadBytes) {
+                            notify(`上传失败：文件大小必须小于 ${limitLabel}（当前 ${(0, theme_js_1.formatBytes)(file.size)}）`, true);
+                            return;
+                        }
                         try {
                             const buf = await file.arrayBuffer();
                             const res = await fetch(`/files/upload?filename=${encodeURIComponent(file.name)}`, {
@@ -3613,9 +4316,13 @@
                             notify(err.message, true);
                         }
                     });
+                    const limitHint = (0, theme_js_1.el)('span', {
+                        style: 'font-size:11px;color:var(--mu-muted);align-self:center;margin-right:2px;',
+                        text: `单文件 < ${limitLabel}`,
+                    });
                     const uploadBtn = (0, theme_js_1.makeBtn)('+ 上传文件', 'primary', true);
                     uploadBtn.addEventListener('click', () => fileInput.click());
-                    fBtns.append(fileInput, uploadBtn);
+                    fBtns.append(limitHint, fileInput, uploadBtn);
                     fHead.appendChild(fBtns);
                     filesCard.appendChild(fHead);
                     const fileList = (0, theme_js_1.el)('div', { style: 'display:flex;flex-direction:column;gap:5px;max-height:220px;overflow:auto;' });

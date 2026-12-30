@@ -27,6 +27,10 @@ import type {
 } from '../../shared/types.js';
 import { decryptSecret, encryptSecret, isEncryptedSecret } from '../auth/secret-box.js';
 import { resolveConfig, resolveLdapDefaults } from '../config.js';
+import {
+  DEFAULT_BUILTIN_BASIC_AND_SANDBOX_PLUGIN_IDS,
+  DEFAULT_BUILTIN_BASIC_CHAT_PLUGIN_IDS,
+} from '../guard/builtin-plugin-catalog.js';
 import { isHardBlockedPlugin } from '../guard/plugin-risk.js';
 import { validateUserId } from '../storage/paths.js';
 
@@ -289,7 +293,7 @@ export const BUILTIN_ROLE_GROUPS: ReadonlyArray<
   {
     id: 'grp_standard',
     name: '标准成员组',
-    description: '默认成员策略：开启基础对话与隔离沙箱文件/脚本执行，默认断网防泄露',
+    description: '默认成员策略：默认授权除第三方外的全部基础对话与隔离沙箱能力；联网搜索保留为独立授权模块',
     isSystem: true,
     isDefault: true,
     dailyTokenLimit: 0,
@@ -305,20 +309,15 @@ export const BUILTIN_ROLE_GROUPS: ReadonlyArray<
       maxConcurrentExecs: 4,
     },
     modelGrants: [],
-    pluginGrants: [
-      { pluginId: 'tool-todo', allowedTools: '*' },
-      { pluginId: 'tool-goal', allowedTools: '*' },
-      { pluginId: 'tool-ask-user', allowedTools: '*' },
-      { pluginId: 'user-questions', allowedTools: '*' },
-      { pluginId: 'tool-bash', allowedTools: '*' },
-      { pluginId: 'tool-fs', allowedTools: '*' },
-      { pluginId: 'tool-fs-search', allowedTools: '*' },
-    ],
+    pluginGrants: DEFAULT_BUILTIN_BASIC_AND_SANDBOX_PLUGIN_IDS.map((pluginId) => ({
+      pluginId,
+      allowedTools: '*' as const,
+    })),
   },
   {
     id: 'grp_developer',
     name: '研发工程师组',
-    description: '高阶研发策略：更大沙箱内存与磁盘配额、支持长耗时任务与受控联网能力',
+    description: '高阶研发策略：全内置基础与沙箱能力 + 独立联网搜索授权 + 更大内存与磁盘配额',
     isSystem: true,
     isDefault: false,
     dailyTokenLimit: 0,
@@ -335,23 +334,17 @@ export const BUILTIN_ROLE_GROUPS: ReadonlyArray<
     },
     modelGrants: [],
     pluginGrants: [
-      { pluginId: 'tool-todo', allowedTools: '*' },
-      { pluginId: 'tool-goal', allowedTools: '*' },
-      { pluginId: 'tool-ask-user', allowedTools: '*' },
-      { pluginId: 'user-questions', allowedTools: '*' },
-      { pluginId: 'tool-skill', allowedTools: '*' },
-      { pluginId: 'tool-bash', allowedTools: '*' },
-      { pluginId: 'tool-fs', allowedTools: '*' },
-      { pluginId: 'tool-fs-search', allowedTools: '*' },
-      { pluginId: 'tool-jobs', allowedTools: '*' },
-      { pluginId: 'tool-web', allowedTools: '*' },
-      { pluginId: 'tool-document', allowedTools: '*' },
+      ...DEFAULT_BUILTIN_BASIC_AND_SANDBOX_PLUGIN_IDS.map((pluginId) => ({
+        pluginId,
+        allowedTools: '*' as const,
+      })),
+      { pluginId: 'tool-web', allowedTools: '*' as const },
     ],
   },
   {
     id: 'grp_readonly',
     name: '纯对话访客组',
-    description: '最小权限策略：仅允许纯文本对话与追问工具，禁用沙箱命令执行与文件写入',
+    description: '最小权限策略：仅授权纯对话基础能力，禁用沙箱命令与文件写入，不含联网搜索与第三方插件',
     isSystem: true,
     isDefault: false,
     dailyTokenLimit: 200_000,
@@ -367,11 +360,10 @@ export const BUILTIN_ROLE_GROUPS: ReadonlyArray<
       maxConcurrentExecs: 1,
     },
     modelGrants: [],
-    pluginGrants: [
-      { pluginId: 'tool-todo', allowedTools: '*' },
-      { pluginId: 'tool-goal', allowedTools: '*' },
-      { pluginId: 'user-questions', allowedTools: '*' },
-    ],
+    pluginGrants: DEFAULT_BUILTIN_BASIC_CHAT_PLUGIN_IDS.map((pluginId) => ({
+      pluginId,
+      allowedTools: '*' as const,
+    })),
   },
 ]);
 
@@ -530,6 +522,7 @@ export class MultiuserRepository {
     this.db.exec(loadSchemaSql());
     this.runAutoMigrations();
     this.seedBuiltinRoleGroups();
+    this.migratePluginMatrixV3();
   }
 
   private getTableColumns(tableName: string): Set<string> {
@@ -593,6 +586,65 @@ export class MultiuserRepository {
         now,
         now,
       );
+    }
+  }
+
+  /**
+   * One-time idempotent migration for v0.3 capability matrix:
+   * - Merges any missing built-in `basic_chat` + `sandbox_exec` plugins into existing
+   *   `grp_standard` and `grp_developer` while preserving admin-added grants (e.g.
+   *   standalone `tool-web` or approved third-party plugins).
+   * - Merges any missing built-in `basic_chat` plugins into existing `grp_readonly`.
+   * - Records completion in `system_settings['migration.plugin_matrix_v3'] = '1'`.
+   */
+  private migratePluginMatrixV3(): void {
+    const flagKey = 'migration.plugin_matrix_v3';
+    const existingFlag = this.db
+      .prepare('SELECT value_json FROM system_settings WHERE key = ?')
+      .get(flagKey) as { value_json?: string } | undefined;
+    if (existingFlag?.value_json === '"1"' || existingFlag?.value_json === '1') {
+      return;
+    }
+
+    const mergeGroup = (groupId: string, requiredIds: readonly string[]): void => {
+      const row = this.db
+        .prepare('SELECT plugin_grants_json FROM role_groups WHERE id = ?')
+        .get(groupId) as { plugin_grants_json?: string } | undefined;
+      if (!row) return;
+      const current = parsePluginGrantSpecs(row.plugin_grants_json);
+      const seen = new Set(current.map((g) => stripIncludePrefix(g.pluginId)));
+      let changed = false;
+      for (const reqId of requiredIds) {
+        if (!seen.has(stripIncludePrefix(reqId))) {
+          current.push({ pluginId: reqId, allowedTools: '*' });
+          seen.add(stripIncludePrefix(reqId));
+          changed = true;
+        }
+      }
+      if (changed) {
+        this.db
+          .prepare('UPDATE role_groups SET plugin_grants_json = ?, updated_at = ? WHERE id = ?')
+          .run(JSON.stringify(current), Date.now(), groupId);
+      }
+    };
+
+    const now = Date.now();
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      mergeGroup('grp_standard', DEFAULT_BUILTIN_BASIC_AND_SANDBOX_PLUGIN_IDS);
+      mergeGroup('grp_developer', DEFAULT_BUILTIN_BASIC_AND_SANDBOX_PLUGIN_IDS);
+      mergeGroup('grp_readonly', DEFAULT_BUILTIN_BASIC_CHAT_PLUGIN_IDS);
+      this.db
+        .prepare(
+          `INSERT INTO system_settings (key, value_json, updated_at)
+           VALUES (?, ?, ?)
+           ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+        )
+        .run(flagKey, JSON.stringify('1'), now);
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
     }
   }
 

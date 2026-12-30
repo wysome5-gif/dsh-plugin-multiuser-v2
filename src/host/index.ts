@@ -19,12 +19,16 @@ import { MultiuserRepository, isUserCurrentlyActive } from './db/repository.js';
 import { applyAgentGuard } from './guard/agent-guard.js';
 import { classifyPluginRisk, normalizePluginId } from './guard/plugin-risk.js';
 import { QuotaGuard } from './guard/quota-guard.js';
-import { createMultiuserRemoteAccessPolicy } from './guard/rbac-policy.js';
+import {
+  ALLOWED_USER_AGENT_PRESETS,
+  createMultiuserRemoteAccessPolicy,
+} from './guard/rbac-policy.js';
 import { normalizeEndpoint } from './guard/rpc-guard.js';
 import {
   UserWorkspaceService,
   type DshWorkspaceRegistryLike,
 } from './guard/workspace-service.js';
+import { UserAttachmentMirror } from './sandbox/attachment-mirror.js';
 import { DockerSandboxProvider } from './sandbox/docker-provider.js';
 import { ContainerExecHostProvider } from './sandbox/exec-host.js';
 import { UserSandboxManager } from './sandbox/manager.js';
@@ -52,7 +56,7 @@ export const name = 'dsh-plugin-multiuser';
 export const inject = ['connection', 'connection:authentication'];
 
 /** Re-export core building blocks for programmatic testing and integration. */
-export { resolveConfig, resolveLdapDefaults } from './config.js';
+export { resolveConfig, resolveLdapDefaults, DEFAULT_MAX_UPLOAD_BYTES } from './config.js';
 export {
   MultiuserRepository,
   BUILTIN_ROLE_GROUPS,
@@ -115,10 +119,21 @@ export {
 export { LoginRateLimiter } from './auth/rate-limit.js';
 export { ActiveSessionRegistry } from './auth/session-registry.js';
 export { createMultiuserAuthProvider, parseCookie, buildSessionCookie } from './auth/provider.js';
-export { createHttpMiddleware, sanitizeUploadFilename } from './auth/routes.js';
+export {
+  createHttpMiddleware,
+  sanitizeUploadFilename,
+  SESSION_FILE_UPLOAD_PATH,
+  formatUploadLimitMb,
+  type DshFileUploadsLike,
+  type DshAttachmentsLike,
+} from './auth/routes.js';
 export {
   createMultiuserRemoteAccessPolicy,
   validateWorkspaceFileRpcArgs,
+  validateAgentPresetForUser,
+  validateUploadSizeRpcArgs,
+  estimateBase64DecodedBytes,
+  ALLOWED_USER_AGENT_PRESETS,
 } from './guard/rbac-policy.js';
 export {
   evaluateRpcAccess,
@@ -168,6 +183,10 @@ export {
   deleteSafeWorkspaceFile,
 } from './sandbox/storage-quota.js';
 export {
+  UserAttachmentMirror,
+  type MirrorAttachmentFileOptions,
+} from './sandbox/attachment-mirror.js';
+export {
   SandboxUnavailableError,
   buildFailClosedMessage,
   buildProxyEnv,
@@ -207,6 +226,10 @@ export {
 } from './guard/plugin-risk.js';
 export {
   BUILTIN_PLUGIN_CATALOG,
+  DEFAULT_BUILTIN_BASIC_CHAT_PLUGIN_IDS,
+  DEFAULT_BUILTIN_SANDBOX_PLUGIN_IDS,
+  DEFAULT_BUILTIN_BASIC_AND_SANDBOX_PLUGIN_IDS,
+  DEFAULT_BUILTIN_NETWORK_WEB_PLUGIN_IDS,
   lookupBuiltinPluginMeta,
 } from './guard/builtin-plugin-catalog.js';
 export {
@@ -260,6 +283,90 @@ async function ensureBootstrapAdmin(
   logger.info(`[multiuser] Bootstrapped initial admin account "${initUser}" (must_change_password=1).`);
 }
 
+export const TASK_MODE_DISPLAY_NAME = '任务模式';
+export const TASK_MODE_DISPLAY_DESCRIPTION =
+  '处理代码、文件和资料，适合大多数任务。Agent 会按需使用隔离沙箱内的检索、编辑和终端等工具。';
+export const CHAT_MODE_DISPLAY_NAME = '聊天模式';
+export const CHAT_MODE_DISPLAY_DESCRIPTION =
+  '接近 DeepSeek 网页端的轻量对话体验：不读写工作区文件，也不执行命令。';
+
+export interface AgentPresetRosterEntryLike {
+  readonly id: string;
+  readonly isDefault?: boolean;
+  readonly name?: string;
+  readonly description?: string;
+  readonly order?: number;
+  readonly broken?: string;
+}
+
+export interface AgentPresetRosterLike {
+  readonly presets: readonly AgentPresetRosterEntryLike[];
+}
+
+export interface AgentPresetLabelLike {
+  readonly id: string;
+  readonly name?: string;
+  readonly description?: string;
+}
+
+/**
+ * Rename `standard` -> `任务模式` across all roles, and for regular users
+ * restrict the visible preset roster strictly to `['chat', 'standard']`
+ * (left = 聊天模式, right = 任务模式).
+ */
+export function projectAgentPresetRoster<T extends AgentPresetRosterLike>(
+  roster: T,
+  isRegularUser: boolean,
+): T {
+  const renamed = roster.presets.map((entry) => {
+    if (entry.id === 'standard') {
+      return {
+        ...entry,
+        name: TASK_MODE_DISPLAY_NAME,
+        description: entry.description ?? TASK_MODE_DISPLAY_DESCRIPTION,
+      };
+    }
+    if (isRegularUser && entry.id === 'chat') {
+      return {
+        ...entry,
+        name: entry.name ?? CHAT_MODE_DISPLAY_NAME,
+        description: entry.description ?? CHAT_MODE_DISPLAY_DESCRIPTION,
+      };
+    }
+    return entry;
+  });
+
+  if (!isRegularUser) {
+    return { ...roster, presets: renamed };
+  }
+
+  const filtered = renamed
+    .filter((entry) => ALLOWED_USER_AGENT_PRESETS.has(entry.id))
+    .sort((a, b) => (a.id === 'chat' ? -1 : 1) - (b.id === 'chat' ? -1 : 1));
+
+  const hasDefault = filtered.some((entry) => entry.isDefault);
+  const normalized = hasDefault
+    ? filtered
+    : filtered.map((entry) => ({
+        ...entry,
+        isDefault: entry.id === 'standard' || (filtered.length === 1 && entry.id === 'chat'),
+      }));
+
+  return { ...roster, presets: normalized };
+}
+
+/** Rename `standard` preset label to `任务模式` for Session Header display. */
+export function projectAgentPresetLabel<T extends AgentPresetLabelLike | null>(
+  label: T,
+): T {
+  if (!label || label.id !== 'standard') return label;
+  return {
+    ...label,
+    name: TASK_MODE_DISPLAY_NAME,
+    description: label.description ?? TASK_MODE_DISPLAY_DESCRIPTION,
+  };
+}
+
 function buildSnapshotForPeer(
   peer: DshPeerScope,
   repo: MultiuserRepository,
@@ -280,6 +387,7 @@ function buildSnapshotForPeer(
         mustChangePassword: user.mustChangePassword,
         dailyTokenLimit: effective.dailyTokenLimit,
         expiresAt: user.expiresAt,
+        maxUploadBytes: config.maxUploadBytes,
         uiFlags: buildUiFlags(
           user.role,
           config.sandboxEnabled && effective.sandboxPolicy.executionMode !== 'disabled',
@@ -296,6 +404,7 @@ function buildSnapshotForPeer(
     role: 'admin',
     mustChangePassword: false,
     dailyTokenLimit: 0,
+    maxUploadBytes: config.maxUploadBytes,
     uiFlags: buildUiFlags('admin', config.sandboxEnabled, ldapEnabled),
   };
 }
@@ -361,6 +470,7 @@ export async function apply(ctx: DshContext, rawConfig: MultiuserPluginConfig = 
   const registry = new ActiveSessionRegistry();
   const quotaGuard = new QuotaGuard(repo);
   const workspaceService = new UserWorkspaceService(repo);
+  const attachmentMirror = new UserAttachmentMirror();
   const ldapService = new LdapAuthService({
     config,
     repo,
@@ -493,7 +603,7 @@ export async function apply(ctx: DshContext, rawConfig: MultiuserPluginConfig = 
     if (!remoteAccess) return;
     const disposePolicy = remoteAccess.registerPolicy(
       'dsh-user',
-      createMultiuserRemoteAccessPolicy(repo, quotaGuard, workspaceService),
+      createMultiuserRemoteAccessPolicy(repo, quotaGuard, workspaceService, config.maxUploadBytes),
     );
     raCtx.effect(() => disposePolicy, 'dsh-plugin-multiuser: remoteAccess policy');
 
@@ -567,6 +677,44 @@ export async function apply(ctx: DshContext, rawConfig: MultiuserPluginConfig = 
     }
   });
 
+  // ---- 2.6 Agent Preset Roster & Label Projection (rename `standard` -> `任务模式`, restrict users to chat + standard) ----
+  ctx.inject(['agentPresets'], (apCtx) => {
+    const agentPresets = apCtx.get<{
+      remoteExportList?: (this: unknown, ...args: unknown[]) => Promise<AgentPresetRosterLike>;
+      remoteLabel?: (this: unknown, ...args: unknown[]) => AgentPresetLabelLike | null;
+    }>('agentPresets');
+    if (!agentPresets) return;
+
+    const origList = agentPresets.remoteExportList;
+    const origLabel = agentPresets.remoteLabel;
+
+    if (typeof origList === 'function') {
+      agentPresets.remoteExportList = async function (this: unknown, ...args: unknown[]) {
+        const res = await origList.apply(this, args);
+        const self = this as { ctx?: { invocation?: { peer?: { principal?: { kind?: string } } } } } | null | undefined;
+        const principal = self?.ctx?.invocation?.peer?.principal;
+        const isRegularUser = principal?.kind === 'dsh-user';
+        return projectAgentPresetRoster(res, isRegularUser);
+      };
+    }
+
+    if (typeof origLabel === 'function') {
+      agentPresets.remoteLabel = function (this: unknown, ...args: unknown[]) {
+        const res = origLabel.apply(this, args);
+        return projectAgentPresetLabel(res);
+      };
+    }
+
+    apCtx.effect(() => () => {
+      if (typeof origList === 'function') {
+        agentPresets.remoteExportList = origList;
+      }
+      if (typeof origLabel === 'function') {
+        agentPresets.remoteLabel = origLabel;
+      }
+    }, 'dsh-plugin-multiuser: agentPresets projection');
+  });
+
   // ---- 4. Register Container Exec Host Provider (if available) ----
   if (execHostProvider) {
     ctx.inject(['toolExecHosts'], (execCtx) => {
@@ -595,6 +743,13 @@ export async function apply(ctx: DshContext, rawConfig: MultiuserPluginConfig = 
       sandboxManager,
       sandboxResolver,
       workspaceService,
+      fileUploads: () => ctx.get('fileUploads'),
+      attachments: () => ctx.get('attachments'),
+      attachmentMirror,
+      resolveSessionCwd: (sid) => {
+        const sessionsSvc = ctx.get<{ get?(id: string): { header?: { cwd?: string } } | undefined }>('sessions');
+        return sessionsSvc?.get?.(sid)?.header?.cwd;
+      },
       protocol: () => webServer.protocol,
       onGrantsChanged: invalidateUserAccess,
       listInstalledPlugins: async (): Promise<InstalledPluginInfo[]> => {
@@ -948,6 +1103,7 @@ export async function apply(ctx: DshContext, rawConfig: MultiuserPluginConfig = 
     orchestrator,
     sandboxResolver,
     execHostProvider,
+    attachmentMirror,
     resolveOwnerByCwd: (cwd) => workspaceService.findUserIdByCwd(cwd),
   });
   const offPreTool = ctx.on('tools/pre-execute', toolGuards.preExecute, { prepend: true });

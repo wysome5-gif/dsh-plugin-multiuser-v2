@@ -1,6 +1,11 @@
 import { humanizePluginId, resolveLocalizedText, stripIncludePrefix } from '../../shared/localize.js';
 import type { InstalledPluginInfo } from '../../shared/types.js';
-import { lookupBuiltinPluginMeta } from './builtin-plugin-catalog.js';
+import {
+  DEFAULT_BUILTIN_BASIC_AND_SANDBOX_PLUGIN_IDS,
+  DEFAULT_BUILTIN_BASIC_CHAT_PLUGIN_IDS,
+  DEFAULT_BUILTIN_NETWORK_WEB_PLUGIN_IDS,
+  lookupBuiltinPluginMeta,
+} from './builtin-plugin-catalog.js';
 
 /**
  * Plugins hard-blocked from EVER being granted to regular users (enforced both
@@ -194,32 +199,11 @@ const NETWORK_WEB_PATTERNS: readonly RegExp[] = [
 export type PluginGrantPresetId = 'minimal' | 'sandbox-dev' | 'sandbox-full';
 
 export const PLUGIN_GRANT_PRESETS: Readonly<Record<PluginGrantPresetId, readonly string[]>> = Object.freeze({
-  minimal: ['tool-todo', 'tool-goal', 'tool-ask-user', 'user-questions'],
-  'sandbox-dev': [
-    'tool-todo',
-    'tool-goal',
-    'tool-ask-user',
-    'user-questions',
-    'tool-skill',
-    'tool-bash',
-    'tool-fs',
-    'tool-fs-search',
-    'tool-jobs',
-  ],
+  minimal: [...DEFAULT_BUILTIN_BASIC_CHAT_PLUGIN_IDS],
+  'sandbox-dev': [...DEFAULT_BUILTIN_BASIC_AND_SANDBOX_PLUGIN_IDS],
   'sandbox-full': [
-    'tool-todo',
-    'tool-goal',
-    'tool-ask-user',
-    'user-questions',
-    'tool-skill',
-    'tool-bash',
-    'tool-fs',
-    'tool-fs-search',
-    'tool-jobs',
-    'tool-web',
-    'tool-document',
-    'office-kit',
-    'skill-office',
+    ...DEFAULT_BUILTIN_BASIC_AND_SANDBOX_PLUGIN_IDS,
+    ...DEFAULT_BUILTIN_NETWORK_WEB_PLUGIN_IDS,
   ],
 });
 

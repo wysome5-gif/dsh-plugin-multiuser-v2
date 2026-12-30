@@ -1,31 +1,45 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { Readable } from 'node:stream';
 import test from 'node:test';
 import {
   ALWAYS_ALLOWED_BASE_TOOLS,
   MANDATORY_DENY_TOOLS,
 } from '../host/guard/agent-guard.js';
 import {
+  ActiveSessionRegistry,
+  ALLOWED_USER_AGENT_PRESETS,
   apply,
   buildLandlockArgs,
   classifyPluginRisk,
+  createHttpMiddleware,
   createMultiuserRemoteAccessPolicy,
   createSandboxToolGuards,
+  DEFAULT_MAX_UPLOAD_BYTES,
+  ensureSessionKey,
+  ensureUserDirectories,
   evaluateRpcAccess,
   executeToolInSandbox,
   extractUsageTokens,
   hashPassword,
   inject,
+  LoginRateLimiter,
   MultiuserRepository,
+  parseCookie,
+  projectAgentPresetLabel,
+  projectAgentPresetRoster,
   QuotaGuard,
   resolveBwrapCwd,
   resolveConfig,
   resolveUserSandboxDirs,
   SandboxOrchestrator,
   SandboxProviderResolver,
+  SESSION_FILE_UPLOAD_PATH,
   UnsafeLocalSandboxProvider,
+  UserAttachmentMirror,
   validateWorkspaceFileRpcArgs,
   type SandboxProvider,
 } from '../host/index.js';
@@ -346,7 +360,6 @@ test('DSH 0.4.0-rc.1 RBAC policy allows required user actions and blocks admin/h
       'permissionPresets/set',
       'workspace/updateEnvironment',
       'account/signOut',
-      'agentPresets/select',
       'agentTeams/setEnabled',
       'speech/configure',
       'readAloud/configure',
@@ -357,6 +370,65 @@ test('DSH 0.4.0-rc.1 RBAC policy allows required user actions and blocks admin/h
         evaluateRpcAccess({ endpoint: blocked, payload: {}, peer: alicePeer, repo, quotaGuard: quota }).allow,
         false,
         `rpc guard must deny ${blocked}`,
+      );
+    }
+
+    // agentPresets/select: allowed on own session ONLY for `chat` and `standard`
+    assert.deepEqual([...ALLOWED_USER_AGENT_PRESETS], ['chat', 'standard']);
+    for (const okPreset of ['chat', 'standard']) {
+      assert.equal(
+        checkPolicy('agentPresets/select', { kind: 'session', id: 'sess_a' }, { agentPreset: okPreset }).kind,
+        'allow',
+        `own session should allow preset ${okPreset}`,
+      );
+      assert.equal(
+        checkPolicy('agentPresets/select', { kind: 'session', id: 'sess_b' }, { agentPreset: okPreset }).kind,
+        'deny',
+        `other user session must deny preset ${okPreset}`,
+      );
+      assert.equal(
+        evaluateRpcAccess({
+          endpoint: 'agentPresets/select',
+          payload: { sessionId: 'sess_a', agentPreset: okPreset },
+          peer: alicePeer,
+          repo,
+          quotaGuard: quota,
+        }).allow,
+        true,
+      );
+      assert.equal(
+        checkPolicy('session/create', { kind: 'global' }, { request: { agentPreset: okPreset } }).kind,
+        'allow',
+      );
+    }
+    for (const badPreset of ['ptc', 'minimal', 'cordis', 'custom-mode']) {
+      assert.deepEqual(
+        checkPolicy('agentPresets/select', { kind: 'session', id: 'sess_a' }, { agentPreset: badPreset }),
+        { kind: 'deny', reason: 'agent-preset-not-allowed' },
+      );
+      assert.deepEqual(
+        checkPolicy('session/create', { kind: 'global' }, { request: { agentPreset: badPreset } }),
+        { kind: 'deny', reason: 'agent-preset-not-allowed' },
+      );
+      assert.equal(
+        evaluateRpcAccess({
+          endpoint: 'agentPresets/select',
+          payload: { sessionId: 'sess_a', agentPreset: badPreset },
+          peer: alicePeer,
+          repo,
+          quotaGuard: quota,
+        }).allow,
+        false,
+      );
+      assert.equal(
+        evaluateRpcAccess({
+          endpoint: 'session/create',
+          payload: { request: { agentPreset: badPreset } },
+          peer: alicePeer,
+          repo,
+          quotaGuard: quota,
+        }).allow,
+        false,
       );
     }
 
@@ -823,6 +895,374 @@ test('migrated v0.1 workspacePath works across SandboxOrchestrator, UnsafeLocal,
     });
     const rwIdx = llArgs.indexOf(path.resolve(legacyWs));
     assert.ok(rwIdx > 0 && llArgs[rwIdx - 1] === '--rw', 'landlock args must mount legacy workspacePath rw');
+  } finally {
+    repo.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('projectAgentPresetRoster and projectAgentPresetLabel rename standard -> 任务模式 and restrict regular users', () => {
+  const fullRoster: {
+    presets: Array<{
+      id: string;
+      isDefault?: boolean;
+      name?: string;
+      description?: string;
+      order?: number;
+    }>;
+  } = {
+    presets: [
+      { id: 'standard', isDefault: false, order: 1 },
+      { id: 'chat', isDefault: false, order: 2 },
+      { id: 'ptc', isDefault: true, order: 3 },
+      { id: 'minimal', isDefault: false, order: 4 },
+      { id: 'cordis', isDefault: false, order: 5 },
+      { id: 'custom-team', isDefault: false, order: 6 },
+    ],
+  };
+
+  // Regular user: ONLY [chat, standard], standard renamed to 任务模式, default normalized to standard
+  const userRoster = projectAgentPresetRoster(fullRoster, true);
+  assert.deepEqual(
+    userRoster.presets.map((p) => p.id),
+    ['chat', 'standard'],
+  );
+  assert.equal(userRoster.presets[0]?.name, '聊天模式');
+  assert.equal(userRoster.presets[1]?.name, '任务模式');
+  assert.equal(userRoster.presets[1]?.isDefault, true);
+
+  // Admin: keeps all presets, with standard renamed to 任务模式
+  const adminRoster = projectAgentPresetRoster(fullRoster, false);
+  assert.equal(adminRoster.presets.length, 6);
+  assert.equal(adminRoster.presets.find((p) => p.id === 'standard')?.name, '任务模式');
+  assert.equal(adminRoster.presets.find((p) => p.id === 'ptc')?.isDefault, true);
+
+  // Header label rename
+  const stdLabel: { id: string; name?: string; description?: string } = { id: 'standard' };
+  assert.equal(projectAgentPresetLabel(stdLabel)?.name, '任务模式');
+  assert.equal(projectAgentPresetLabel({ id: 'chat', name: '聊天模式' })?.name, '聊天模式');
+  assert.equal(projectAgentPresetLabel(null), null);
+});
+
+async function dispatchHttp(
+  middleware: ReturnType<typeof createHttpMiddleware>,
+  opts: {
+    method?: string;
+    url: string;
+    headers?: Record<string, string>;
+    body?: Buffer | string | Record<string, unknown>;
+    chunks?: Buffer[];
+  },
+): Promise<{ status: number; headers: Record<string, string | string[]>; text: string; json: <T = any>() => T }> {
+  const hdrs: Record<string, string> = {};
+  for (const [k, v] of Object.entries(opts.headers ?? {})) hdrs[k.toLowerCase()] = v;
+  let chunks: Buffer[] = [];
+  if (opts.chunks) {
+    chunks = opts.chunks;
+  } else if (Buffer.isBuffer(opts.body)) {
+    chunks = opts.body.length > 0 ? [opts.body] : [];
+  } else if (typeof opts.body === 'string') {
+    chunks = opts.body.length > 0 ? [Buffer.from(opts.body, 'utf8')] : [];
+  } else if (opts.body !== undefined) {
+    chunks = [Buffer.from(JSON.stringify(opts.body), 'utf8')];
+    hdrs['content-type'] ??= 'application/json';
+  }
+  const req = Readable.from(chunks) as unknown as IncomingMessage;
+  req.method = opts.method ?? 'GET';
+  req.url = opts.url;
+  req.headers = hdrs;
+  (req as unknown as { socket: { remoteAddress: string } }).socket = { remoteAddress: '127.0.0.1' };
+  let statusCode = 200;
+  const resHeaders: Record<string, string | string[]> = {};
+  const out: Buffer[] = [];
+  const resObj = {
+    writableEnded: false,
+    on() {
+      return this;
+    },
+    off() {
+      return this;
+    },
+    writeHead(code: number, h?: Record<string, string | string[] | number>) {
+      statusCode = code;
+      if (h) {
+        for (const [k, v] of Object.entries(h)) {
+          resHeaders[k.toLowerCase()] = Array.isArray(v) ? v : String(v);
+        }
+      }
+      return this;
+    },
+    write(c: Buffer | string) {
+      out.push(Buffer.isBuffer(c) ? c : Buffer.from(c));
+      return true;
+    },
+    end(c?: Buffer | string) {
+      if (c !== undefined) out.push(Buffer.isBuffer(c) ? c : Buffer.from(c));
+      this.writableEnded = true;
+      return this;
+    },
+  };
+  const res = resObj as unknown as ServerResponse;
+  await middleware(req, res, async () => {
+    res.writeHead(200, { 'content-type': 'text/plain' });
+    res.end('NEXT_PASSTHROUGH');
+  });
+  const text = Buffer.concat(out).toString('utf8');
+  return { status: statusCode, headers: resHeaders, text, json: <T = any>() => JSON.parse(text) as T };
+}
+
+test('uploadFileBinary route restores regular-user image/file uploads, enforces strict < 45MB cap for ALL roles, and mirrors safely per-user', async () => {
+  // Default cap is strictly 45 MiB
+  assert.equal(DEFAULT_MAX_UPLOAD_BYTES, 45 * 1024 * 1024);
+  assert.equal(resolveConfig().maxUploadBytes, 45 * 1024 * 1024);
+
+  const tmp = makeTempDir('dsh-upload-v3-');
+  const testCap = 1024; // 1 KiB for fast exact boundary tests
+  const config = resolveConfig({
+    dataDir: tmp,
+    cookieSecure: 'false',
+    sandboxEnabled: true,
+    allowUnsafeLocalExec: true,
+    maxUploadBytes: testCap,
+  });
+  const sessionKey = ensureSessionKey(config.dataDir).key;
+  const repo = new MultiuserRepository(config.dbPath);
+  const quota = new QuotaGuard(repo);
+  const rateLimiter = new LoginRateLimiter();
+  const registry = new ActiveSessionRegistry();
+  const attachmentMirror = new UserAttachmentMirror();
+  const storeRoot = path.join(tmp, 'attachments', 'v1');
+  fs.mkdirSync(path.join(storeRoot, 'files'), { recursive: true });
+  fs.mkdirSync(path.join(storeRoot, 'images'), { recursive: true });
+
+  const storedFiles = new Map<string, string>();
+  const storedImages = new Map<string, string>();
+
+  const fakeFileUploads = {
+    async uploadStream(req: { sessionId: string; data: AsyncIterable<Uint8Array>; name?: string }) {
+      const bufs: Buffer[] = [];
+      for await (const c of req.data) bufs.push(Buffer.from(c));
+      const raw = Buffer.concat(bufs);
+      const digest = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+      const dir = path.join(storeRoot, 'files', digest);
+      fs.mkdirSync(dir, { recursive: true });
+      const leaf = req.name ?? 'file.txt';
+      const hostPath = path.join(dir, leaf);
+      fs.writeFileSync(hostPath, raw);
+      storedFiles.set(`sha256:${digest}`, hostPath);
+      return {
+        receiptId: 'rcpt-file-1',
+        file: { attachmentId: `sha256:${digest}`, name: leaf, bytes: raw.byteLength },
+      };
+    },
+    async uploadImageStream(req: { sessionId: string; data: AsyncIterable<Uint8Array>; mediaType: string; name?: string }) {
+      const bufs: Buffer[] = [];
+      for await (const c of req.data) bufs.push(Buffer.from(c));
+      const raw = Buffer.concat(bufs);
+      const digest = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+      const hostPath = path.join(storeRoot, 'images', `${digest}.png`);
+      fs.writeFileSync(hostPath, raw);
+      storedImages.set(`sha256:${digest}`, hostPath);
+      return {
+        receiptId: 'rcpt-img-1',
+        image: {
+          attachmentId: `sha256:${digest}`,
+          mediaType: req.mediaType,
+          bytes: raw.byteLength,
+          width: 10,
+          height: 10,
+          ...(req.name ? { name: req.name } : {}),
+        },
+      };
+    },
+  };
+
+  const fakeAttachments = {
+    fileHostPath: (ref: { attachmentId: string }) => storedFiles.get(ref.attachmentId),
+    imageHostPath: (ref: { attachmentId: string }) => storedImages.get(ref.attachmentId),
+  };
+
+  const adminWs = ensureUserDirectories(config.usersDir, 'u_admin').workspaceDir;
+  const aliceWs = ensureUserDirectories(config.usersDir, 'u_alice').workspaceDir;
+  const bobWs = ensureUserDirectories(config.usersDir, 'u_bob').workspaceDir;
+
+  const adminPw = await hashPassword('AdminStrong!2026');
+  const userPw = await hashPassword('AliceStrong!2026');
+  repo.createUser({ id: 'u_admin', username: 'admin', passwordHash: adminPw, role: 'admin', workspacePath: adminWs });
+  repo.createUser({ id: 'u_alice', username: 'alice', passwordHash: userPw, role: 'user', workspacePath: aliceWs });
+  repo.createUser({ id: 'u_bob', username: 'bob', passwordHash: userPw, role: 'user', workspacePath: bobWs });
+  repo.assignSessionOwner('sess_alice', 'u_alice');
+  repo.assignSessionOwner('sess_bob', 'u_bob');
+
+  const middleware = createHttpMiddleware({
+    config,
+    repo,
+    rateLimiter,
+    registry,
+    sessionKey,
+    attachmentMirror,
+    fileUploads: () => fakeFileUploads,
+    attachments: () => fakeAttachments,
+    protocol: () => 'http:',
+  });
+
+  try {
+    const aliceLogin = await dispatchHttp(middleware, {
+      method: 'POST',
+      url: '/auth/login',
+      body: { username: 'alice', password: 'AliceStrong!2026' },
+    });
+    const aliceCookie = `dsh_session=${parseCookie(String(aliceLogin.headers['set-cookie']).split(';')[0], 'dsh_session')}`;
+
+    const adminLogin = await dispatchHttp(middleware, {
+      method: 'POST',
+      url: '/auth/login',
+      body: { username: 'admin', password: 'AdminStrong!2026' },
+    });
+    const adminCookie = `dsh_session=${parseCookie(String(adminLogin.headers['set-cookie']).split(';')[0], 'dsh_session')}`;
+
+    // 1. Regular user uploads a normal file to own session -> 200 ok + mirrored to aliceWs
+    const upFile = await dispatchHttp(middleware, {
+      method: 'POST',
+      url: `${SESSION_FILE_UPLOAD_PATH}?sessionId=sess_alice&name=doc.txt`,
+      headers: { cookie: aliceCookie, 'content-type': 'application/octet-stream' },
+      body: Buffer.from('hello attachment content'),
+    });
+    assert.equal(upFile.status, 200);
+    assert.equal(upFile.json().ok, true);
+    assert.equal(upFile.json().value.receiptId, 'rcpt-file-1');
+    const mirroredFile = path.join(aliceWs, 'uploads', '_attachments', 'aaaaaaaaaaaaaaaa', 'doc.txt');
+    assert.equal(fs.readFileSync(mirroredFile, 'utf8'), 'hello attachment content');
+
+    // 2. Regular user uploads a normal image to own session -> 200 ok + mirrored to aliceWs
+    const upImg = await dispatchHttp(middleware, {
+      method: 'POST',
+      url: `${SESSION_FILE_UPLOAD_PATH}?sessionId=sess_alice&name=pic.png&mediaType=image/png`,
+      headers: { cookie: aliceCookie, 'content-type': 'application/octet-stream' },
+      body: Buffer.from('fake-png-bytes'),
+    });
+    assert.equal(upImg.status, 200);
+    assert.equal(upImg.json().ok, true);
+    assert.equal(upImg.json().value.receiptId, 'rcpt-img-1');
+    const mirroredImg = path.join(aliceWs, 'uploads', '_attachments', 'bbbbbbbbbbbbbbbb', 'pic.png');
+    assert.equal(fs.existsSync(mirroredImg), true);
+
+    // 3. Regular user CANNOT upload to Bob's session
+    const upOther = await dispatchHttp(middleware, {
+      method: 'POST',
+      url: `${SESSION_FILE_UPLOAD_PATH}?sessionId=sess_bob&name=hack.txt`,
+      headers: { cookie: aliceCookie, 'content-type': 'application/octet-stream' },
+      body: Buffer.from('nope'),
+    });
+    assert.equal(upOther.status, 200);
+    assert.equal(upOther.json().ok, false);
+    assert.equal(upOther.json().error.code, 'rbac/session-forbidden');
+
+    // 4. Exact-limit (>= testCap) rejected for BOTH regular user AND admin (via Content-Length AND streaming chunks)
+    const exactLimitBuf = Buffer.alloc(testCap, 0x41);
+    const aliceOver = await dispatchHttp(middleware, {
+      method: 'POST',
+      url: `${SESSION_FILE_UPLOAD_PATH}?sessionId=sess_alice&name=big.bin`,
+      headers: {
+        cookie: aliceCookie,
+        'content-type': 'application/octet-stream',
+        'content-length': String(exactLimitBuf.byteLength),
+      },
+      body: exactLimitBuf,
+    });
+    assert.equal(aliceOver.status, 200);
+    assert.equal(aliceOver.json().ok, false);
+    assert.equal(aliceOver.json().error.code, 'session/attachment-invalid');
+    assert.equal(aliceOver.json().error.details.reason, 'FILE_TOO_LARGE');
+
+    const adminOverStream = await dispatchHttp(middleware, {
+      method: 'POST',
+      url: `${SESSION_FILE_UPLOAD_PATH}?sessionId=sess_admin&name=big.png&mediaType=image/png`,
+      headers: { cookie: adminCookie, 'content-type': 'application/octet-stream' },
+      chunks: [Buffer.alloc(600, 1), Buffer.alloc(500, 2)],
+    });
+    assert.equal(adminOverStream.status, 200);
+    assert.equal(adminOverStream.json().ok, false);
+    assert.equal(adminOverStream.json().error.code, 'session/attachment-invalid');
+    assert.equal(adminOverStream.json().error.details.reason, 'IMAGE_TOO_LARGE');
+
+    // 5. /files/upload strict `< testCap`
+    const drawerOver = await dispatchHttp(middleware, {
+      method: 'POST',
+      url: '/files/upload?filename=big.bin',
+      headers: { cookie: aliceCookie },
+      body: exactLimitBuf,
+    });
+    assert.equal(drawerOver.status, 413);
+
+    // 6. RPC base64 upload & session/prompt inline image `>= testCap` denied
+    const alicePeer = makeFakePeer({ kind: 'dsh-user', userId: 'u_alice', username: 'alice', role: 'user' });
+    const bigB64 = Buffer.alloc(testCap, 0x42).toString('base64');
+    assert.equal(
+      evaluateRpcAccess({
+        endpoint: 'fileUploads/upload',
+        payload: { sessionId: 'sess_alice', request: { data: bigB64, name: 'x.bin' } },
+        peer: alicePeer,
+        repo,
+        quotaGuard: quota,
+        maxUploadBytes: testCap,
+      }).allow,
+      false,
+    );
+    assert.equal(
+      evaluateRpcAccess({
+        endpoint: 'session/prompt',
+        payload: { sessionId: 'sess_alice', request: { content: [{ type: 'image', data: bigB64 }] } },
+        peer: alicePeer,
+        repo,
+        quotaGuard: quota,
+        maxUploadBytes: testCap,
+      }).allow,
+      false,
+    );
+
+    // 7. Sandbox tool access: Alice CAN read/read_image her own mirrored host attachment path,
+    //    while Bob is strictly DENIED access to Alice's attachment path!
+    const hostDocPath = storedFiles.get('sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')!;
+    const hostImgPath = storedImages.get('sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb')!;
+    const unsafeProvider = UnsafeLocalSandboxProvider.fromConfig(config);
+    const guards = createSandboxToolGuards({ repo, config, attachmentMirror });
+
+    const aliceRead = await executeToolInSandbox({
+      name: 'read',
+      args: { file_path: hostDocPath },
+      hostWorkspacePath: aliceWs,
+      userId: 'u_alice',
+      provider: unsafeProvider,
+      attachmentMirror,
+    });
+    assert.equal(aliceRead.isError, false, aliceRead.error?.message);
+    assert.ok(aliceRead.content[0]?.text.includes('hello attachment content'));
+
+    const aliceImgArgs: Record<string, unknown> = { file_path: hostImgPath };
+    const aliceImgPre = await guards.preExecute(
+      { name: 'read_image', arguments: aliceImgArgs, agent: { sessionId: 'sess_alice' } },
+      async () => ({ kind: 'allow' }),
+    );
+    assert.equal(aliceImgPre.kind, 'allow');
+    assert.equal(aliceImgArgs.file_path, fs.realpathSync(mirroredImg));
+
+    // Restart-safe fallback check on a fresh mirror instance (no in-memory map)
+    const freshMirror = new UserAttachmentMirror();
+    assert.equal(freshMirror.resolveForUser('u_alice', hostDocPath, aliceWs), fs.realpathSync(mirroredFile));
+    assert.equal(freshMirror.resolveForUser('u_bob', hostDocPath, bobWs), undefined);
+
+    // Bob attempting to read Alice's host attachment path MUST fail closed!
+    const bobRead = await executeToolInSandbox({
+      name: 'read',
+      args: { file_path: hostDocPath },
+      hostWorkspacePath: bobWs,
+      userId: 'u_bob',
+      provider: unsafeProvider,
+      attachmentMirror,
+    });
+    assert.equal(bobRead.isError, true);
+    assert.equal(bobRead.error?.code, 'SANDBOX_ACCESS_DENIED');
   } finally {
     repo.close();
     fs.rmSync(tmp, { recursive: true, force: true });

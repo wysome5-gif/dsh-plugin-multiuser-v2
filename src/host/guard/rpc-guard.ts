@@ -1,3 +1,4 @@
+import { DEFAULT_MAX_UPLOAD_BYTES } from '../config.js';
 import type { MultiuserRepository } from '../db/repository.js';
 import { isUserCurrentlyActive } from '../db/repository.js';
 import type {
@@ -9,6 +10,8 @@ import {
   ALLOWED_METADATA_ACTIONS,
   BLOCKED_ACTIONS_FOR_USER,
   BLOCKED_NAMESPACES_FOR_USER,
+  validateAgentPresetForUser,
+  validateUploadSizeRpcArgs,
   validateWorkspaceFileRpcArgs,
 } from './rbac-policy.js';
 
@@ -137,8 +140,9 @@ export function evaluateRpcAccess(options: {
   peer: DshPeerScope;
   repo: MultiuserRepository;
   quotaGuard: QuotaGuard;
+  maxUploadBytes?: number;
 }): RpcGuardResult {
-  const { endpoint, payload, peer, repo, quotaGuard } = options;
+  const { endpoint, payload, peer, repo, quotaGuard, maxUploadBytes = DEFAULT_MAX_UPLOAD_BYTES } = options;
 
   // Owner (admin) is unrestricted at the RPC guard layer
   if (peer.principal.kind === 'owner') {
@@ -270,6 +274,51 @@ export function evaluateRpcAccess(options: {
     }
   }
 
+  // 3.6 Restrict regular users to Chat (`chat`) and Task (`standard`) presets only
+  if (norm === 'agentPresets/select' || norm === 'session/create') {
+    const presetDecision = validateAgentPresetForUser(norm, isRecord(payload) ? payload : undefined);
+    if (presetDecision.kind === 'deny') {
+      repo.writeAuditLog({
+        userId,
+        action: 'rpc.block',
+        target: norm,
+        result: 'deny',
+        meta: { reason: presetDecision.reason },
+      });
+      return {
+        allow: false,
+        status: 403,
+        code: 'rbac/preset-forbidden',
+        message: '普通用户仅支持切换至聊天模式或任务模式',
+      };
+    }
+  }
+
+  // 3.7 Enforce strict `< maxUploadBytes` cap on RPC base64 uploads & inline images
+  if (norm === 'fileUploads/upload' || norm === 'session/prompt') {
+    const uploadDecision = validateUploadSizeRpcArgs(
+      norm,
+      isRecord(payload) ? payload : undefined,
+      maxUploadBytes,
+    );
+    if (uploadDecision.kind === 'deny') {
+      const limitMb = Math.round((maxUploadBytes / (1024 * 1024)) * 10) / 10;
+      repo.writeAuditLog({
+        userId,
+        action: 'rpc.block',
+        target: norm,
+        result: 'deny',
+        meta: { reason: uploadDecision.reason, maxUploadBytes },
+      });
+      return {
+        allow: false,
+        status: 403,
+        code: 'session/attachment-invalid',
+        message: `上传文件大小必须小于 ${limitMb} MB`,
+      };
+    }
+  }
+
   // 4. Session ACL + Model Whitelist + Daily Quota Check
   const sessionMatch = SESSION_ACTION_RE.exec(norm);
   if (sessionMatch) {
@@ -347,6 +396,7 @@ export function shouldInterceptRpcEndpoint(endpoint: string): boolean {
   if (SETTINGS_MUTATE_RE.test(norm)) return true;
   if (EXEC_HOST_SWITCH_RE.test(norm)) return true;
   if (/^(workspaceFiles\/|officeKit\/render$)/.test(norm)) return true;
+  if (norm === 'agentPresets/select' || norm === 'fileUploads/upload') return true;
   if (SESSION_ACTION_RE.test(norm)) return true;
   return false;
 }

@@ -29,12 +29,7 @@ export async function renderGroupsTab(
         method: 'POST',
         body: JSON.stringify({
           name,
-          description: '自定义角色与沙箱授权组',
-          pluginGrants: [
-            { pluginId: 'tool-todo', allowedTools: '*' },
-            { pluginId: 'tool-goal', allowedTools: '*' },
-            { pluginId: 'user-questions', allowedTools: '*' },
-          ],
+          description: '自定义角色与沙箱授权组（默认含全部内置基础与沙箱插件，不含联网搜索与第三方扩展）',
         }),
       });
       ctx.setSelectedGroup(res.group.id);

@@ -13,7 +13,9 @@ export declare const MANDATORY_DENY_TOOLS: ReadonlySet<string>;
 export declare const HOST_EXEC_TOOLS: ReadonlySet<string>;
 /**
  * Default safe base plugin grants automatically assigned to newly created
- * regular users (`role: 'user'`) when no role group is used.
+ * regular users (`role: 'user'`) when no role group is used: all built-in
+ * `basic_chat` + `sandbox_exec` plugins (excluding standalone web search and
+ * third-party/MCP plugins).
  */
 export declare const DEFAULT_BASE_PLUGIN_GRANTS: readonly {
     pluginId: string;

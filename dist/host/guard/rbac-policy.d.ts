@@ -12,6 +12,20 @@ export declare const ALLOWED_METADATA_ACTIONS: ReadonlySet<string>;
  * shared MCP servers execute outside the per-user subprocess sandbox (`bwrap` / `landlock`).
  */
 export declare const BLOCKED_NAMESPACES_FOR_USER: readonly string[];
+/** Agent presets accessible to regular users: Chat mode and Task mode (`standard`). */
+export declare const ALLOWED_USER_AGENT_PRESETS: ReadonlySet<string>;
+/**
+ * Validate requested agent preset for regular users on `agentPresets/select`
+ * and `session/create`. Allows ONLY `'chat'` and `'standard'`.
+ */
+export declare function validateAgentPresetForUser(action: string, args: Readonly<Record<string, unknown>> | undefined): DshRemoteAccessDecision;
+/** Fast canonical base64 decoded byte estimate (without allocating the full buffer). */
+export declare function estimateBase64DecodedBytes(b64: string): number;
+/**
+ * Enforce strict `< maxUploadBytes` (default `< 45 MiB`) on base64 RPC uploads
+ * (`fileUploads/upload`) and inline base64 images inside `session/prompt`.
+ */
+export declare function validateUploadSizeRpcArgs(action: string, args: Readonly<Record<string, unknown>> | undefined, maxUploadBytes?: number): DshRemoteAccessDecision;
 /** Specific RPC actions forbidden for regular users even inside otherwise allowed namespaces. */
 export declare const BLOCKED_ACTIONS_FOR_USER: ReadonlySet<string>;
 /**
@@ -44,4 +58,4 @@ export declare function validateWorkspaceFileRpcArgs(action: string, args: Reado
  * Native DSH 0.3.x – 0.4.0-rc.1 `remoteAccess.registerPolicy('dsh-user', ...)` implementation.
  * Fail-closed: any action not explicitly granted by a binding is denied.
  */
-export declare function createMultiuserRemoteAccessPolicy(repo: MultiuserRepository, quotaGuard: QuotaGuard, workspaceService?: UserWorkspaceService): DshRemoteAccessPolicy;
+export declare function createMultiuserRemoteAccessPolicy(repo: MultiuserRepository, quotaGuard: QuotaGuard, workspaceService?: UserWorkspaceService, maxUploadBytes?: number): DshRemoteAccessPolicy;

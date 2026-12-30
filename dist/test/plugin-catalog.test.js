@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
-import { MultiuserRepository, classifyPluginRisk, evaluateToolPermission, humanizePluginId, resolveLocalizedText, resolvePresetPluginIds, } from '../host/index.js';
+import { DEFAULT_BASE_PLUGIN_GRANTS, DEFAULT_BUILTIN_BASIC_AND_SANDBOX_PLUGIN_IDS, DEFAULT_BUILTIN_BASIC_CHAT_PLUGIN_IDS, DEFAULT_BUILTIN_NETWORK_WEB_PLUGIN_IDS, MultiuserRepository, classifyPluginRisk, evaluateToolPermission, humanizePluginId, resolveLocalizedText, resolvePresetPluginIds, } from '../host/index.js';
 test('resolveLocalizedText unwraps strings, i18n objects, nested objects, and never returns [object Object]', () => {
     assert.equal(resolveLocalizedText('  Hello DSH  '), 'Hello DSH');
     assert.equal(resolveLocalizedText({ 'zh-CN': '中文标题', en: 'English Title' }), '中文标题');
@@ -141,6 +145,87 @@ test('evaluateToolPermission matches include:* plugin grants with unprefixed too
     }
     finally {
         repo.close();
+    }
+});
+test('capability matrix defaults grant all built-in basic + sandbox plugins while isolating web search and third-party plugins', () => {
+    const repo = new MultiuserRepository(':memory:');
+    try {
+        const std = repo.getRoleGroup('grp_standard');
+        const stdIds = new Set(std.pluginGrants.map((g) => g.pluginId));
+        for (const id of DEFAULT_BUILTIN_BASIC_AND_SANDBOX_PLUGIN_IDS) {
+            assert.ok(stdIds.has(id), `grp_standard must include built-in plugin ${id}`);
+        }
+        for (const webId of DEFAULT_BUILTIN_NETWORK_WEB_PLUGIN_IDS) {
+            assert.equal(stdIds.has(webId), false, `grp_standard must NOT include standalone web plugin ${webId}`);
+        }
+        assert.equal(stdIds.has('db-advisor'), false, 'grp_standard must NOT include third-party plugin db-advisor');
+        const dev = repo.getRoleGroup('grp_developer');
+        const devIds = new Set(dev.pluginGrants.map((g) => g.pluginId));
+        for (const id of DEFAULT_BUILTIN_BASIC_AND_SANDBOX_PLUGIN_IDS) {
+            assert.ok(devIds.has(id), `grp_developer must include built-in plugin ${id}`);
+        }
+        assert.ok(devIds.has('tool-web'), 'grp_developer includes standalone tool-web');
+        const ro = repo.getRoleGroup('grp_readonly');
+        const roIds = new Set(ro.pluginGrants.map((g) => g.pluginId));
+        for (const id of DEFAULT_BUILTIN_BASIC_CHAT_PLUGIN_IDS) {
+            assert.ok(roIds.has(id), `grp_readonly must include basic_chat plugin ${id}`);
+        }
+        assert.equal(roIds.has('tool-bash'), false);
+        assert.equal(roIds.has('tool-web'), false);
+        assert.deepEqual(DEFAULT_BASE_PLUGIN_GRANTS.map((g) => g.pluginId), [...DEFAULT_BUILTIN_BASIC_AND_SANDBOX_PLUGIN_IDS]);
+        // User in grp_standard can use built-in tool-document/office-kit, NOT tool-web or third-party db-advisor
+        repo.createUser({
+            id: 'u_std',
+            username: 'stduser',
+            passwordHash: 'dummy-hash',
+            role: 'user',
+            groupId: 'grp_standard',
+            workspacePath: '/tmp/u_std',
+        });
+        assert.equal(evaluateToolPermission({ name: 'document_render', pluginId: 'tool-document' }, 'u_std', repo, true).allowed, true);
+        assert.equal(evaluateToolPermission({ name: 'web_search', pluginId: 'tool-web' }, 'u_std', repo, true).allowed, false);
+        assert.equal(evaluateToolPermission({ name: 'db_official_doc_lookup', pluginId: 'db-advisor' }, 'u_std', repo, true).allowed, false);
+    }
+    finally {
+        repo.close();
+    }
+});
+test('migratePluginMatrixV3 upgrades legacy 7-plugin grp_standard once without clobbering admin grants', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-mat-mig-'));
+    const dbPath = path.join(dir, 'auth.db');
+    try {
+        // 1. Create fresh DB, then downgrade grp_standard to legacy 7 plugins + custom admin grant + clear migration flag
+        const repo1 = new MultiuserRepository(dbPath);
+        repo1.close();
+        const raw = new DatabaseSync(dbPath);
+        raw.prepare('DELETE FROM system_settings WHERE key = ?').run('migration.plugin_matrix_v3');
+        raw.prepare('UPDATE role_groups SET plugin_grants_json = ? WHERE id = ?').run(JSON.stringify([
+            { pluginId: 'tool-todo', allowedTools: '*' },
+            { pluginId: 'tool-bash', allowedTools: '*' },
+            { pluginId: 'db-advisor', allowedTools: ['db_official_doc_lookup'] },
+        ]), 'grp_standard');
+        raw.close();
+        // 2. Re-open: migration should add missing built-in basic + sandbox plugins AND keep db-advisor
+        const repo2 = new MultiuserRepository(dbPath);
+        const stdAfter = repo2.getRoleGroup('grp_standard');
+        const stdIds = new Set(stdAfter.pluginGrants.map((g) => g.pluginId));
+        for (const id of DEFAULT_BUILTIN_BASIC_AND_SANDBOX_PLUGIN_IDS) {
+            assert.ok(stdIds.has(id), `migrated grp_standard missing ${id}`);
+        }
+        const advisorGrant = stdAfter.pluginGrants.find((g) => g.pluginId === 'db-advisor');
+        assert.deepEqual(advisorGrant?.allowedTools, ['db_official_doc_lookup']);
+        assert.equal(stdIds.has('tool-web'), false);
+        // 3. Admin deliberately removes tool-document afterwards; re-opening must NOT re-add it (idempotent one-time!)
+        const pruned = stdAfter.pluginGrants.filter((g) => g.pluginId !== 'tool-document');
+        repo2.updateRoleGroup('grp_standard', { pluginGrants: pruned });
+        repo2.close();
+        const repo3 = new MultiuserRepository(dbPath);
+        const stdFinal = repo3.getRoleGroup('grp_standard');
+        assert.equal(stdFinal.pluginGrants.some((g) => g.pluginId === 'tool-document'), false);
+        repo3.close();
+    }
+    finally {
+        fs.rmSync(dir, { recursive: true, force: true });
     }
 });
 //# sourceMappingURL=plugin-catalog.test.js.map

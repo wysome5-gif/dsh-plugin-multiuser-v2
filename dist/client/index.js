@@ -1,6 +1,8 @@
 import { openAdminPanel } from './admin/panel.js';
 import { openPasswordModal } from './login/password-modal.js';
+import { mountGeminiModeSwitcher } from './ui/mode-switcher.js';
 import { el, ensureDesignSystemStyles } from './ui/theme.js';
+import { mountUploadSizeLimitGuard } from './ui/upload-limit-guard.js';
 import { openWorkspaceDrawer } from './workspace/drawer.js';
 export const name = 'dsh-plugin-multiuser-client';
 function readSnapshot() {
@@ -25,6 +27,7 @@ async function fetchSnapshotFallback() {
             mustChangePassword: Boolean(data.user.mustChangePassword),
             dailyTokenLimit: data.effective?.dailyTokenLimit ?? data.user.dailyTokenLimit ?? 0,
             expiresAt: data.user.expiresAt ?? null,
+            maxUploadBytes: data.maxUploadBytes,
             uiFlags: data.uiFlags,
         };
     }
@@ -48,12 +51,15 @@ function injectProjectionStyles(snapshot) {
     [data-plugin-id="ui-plugin-market"],
     [data-settings-section="models"],
     [data-settings-section="credentials"],
+    [data-settings-section="agent-presets"],
     [data-testid="nav-plugins"],
     [data-testid="nav-plugin-market"],
     [data-testid="settings-models"],
     [data-testid="exec-host-selector"],
     a[href*="/plugins"],
-    a[href*="/settings/models"] {
+    a[href*="/settings/models"],
+    [data-slot="conversation.hero.agentPreset"] > *:not([data-mu-mode-bar]),
+    [data-slot="conversation.input.left"] [data-plugin*="ui-agent-preset"][data-slot-item] > *:not([data-mu-mode-bar]) {
       display: none !important;
     }
   `;
@@ -259,6 +265,9 @@ export function apply(ctx) {
         cleanup?.();
         const styleEl = injectProjectionStyles(snapshot);
         const unmountFooter = mountSidebarUserFooter(snapshot);
+        const maxUploadBytes = snapshot.maxUploadBytes ?? 45 * 1024 * 1024;
+        const unmountUploadGuard = mountUploadSizeLimitGuard(maxUploadBytes);
+        const unmountModeSwitcher = mountGeminiModeSwitcher(snapshot, ctx);
         const onKeyDown = (ev) => {
             if (snapshot.uiFlags.showAdminPanel && ev.altKey && ev.shiftKey && ev.code === 'KeyM') {
                 ev.preventDefault();
@@ -273,6 +282,8 @@ export function apply(ctx) {
             window.removeEventListener('keydown', onKeyDown);
             styleEl?.remove();
             unmountFooter();
+            unmountUploadGuard();
+            unmountModeSwitcher();
         };
     };
     const boot = () => {

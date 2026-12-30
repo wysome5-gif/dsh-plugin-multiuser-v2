@@ -62,6 +62,15 @@ export declare class MultiuserRepository {
     private getTableColumns;
     private runAutoMigrations;
     private seedBuiltinRoleGroups;
+    /**
+     * One-time idempotent migration for v0.3 capability matrix:
+     * - Merges any missing built-in `basic_chat` + `sandbox_exec` plugins into existing
+     *   `grp_standard` and `grp_developer` while preserving admin-added grants (e.g.
+     *   standalone `tool-web` or approved third-party plugins).
+     * - Merges any missing built-in `basic_chat` plugins into existing `grp_readonly`.
+     * - Records completion in `system_settings['migration.plugin_matrix_v3'] = '1'`.
+     */
+    private migratePluginMatrixV3;
     close(): void;
     listRoleGroups(): RoleGroup[];
     getRoleGroup(id: string): RoleGroup | undefined;
