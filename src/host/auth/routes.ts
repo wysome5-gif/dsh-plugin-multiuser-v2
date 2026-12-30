@@ -895,6 +895,7 @@ export function createHttpMiddleware(deps: RouteDependencies) {
                     usersDir: config.usersDir,
                     workspacesDir: config.workspacesDir,
                     explicitWorkspacesDir: config.explicitWorkspacesDir,
+                    workspaceDirOverride: auth.user.workspacePath,
                   },
                   auth.user.id,
                 ),
@@ -1438,11 +1439,13 @@ async function handleAdminApi(
       } else if (sandboxManager) {
         await sandboxManager.destroy(targetUserId, wipeWorkspace);
       } else {
+        const targetUser = repo.getUserById(targetUserId);
         const dirs = resolveUserSandboxDirs(
           {
             usersDir: config.usersDir,
             workspacesDir: config.workspacesDir,
             explicitWorkspacesDir: config.explicitWorkspacesDir,
+            workspaceDirOverride: targetUser?.workspacePath,
           },
           targetUserId,
         );
@@ -1452,7 +1455,15 @@ async function handleAdminApi(
           if (wipeWorkspace && fs.existsSync(dirs.workspaceDir)) {
             fs.rmSync(dirs.workspaceDir, { recursive: true, force: true });
           }
-          ensureUserDirectories(config.usersDir, targetUserId);
+          resolveUserSandboxDirs(
+            {
+              usersDir: config.usersDir,
+              workspacesDir: config.workspacesDir,
+              explicitWorkspacesDir: config.explicitWorkspacesDir,
+              workspaceDirOverride: targetUser?.workspacePath,
+            },
+            targetUserId,
+          );
         }
       }
       repo.writeAuditLog({

@@ -50,26 +50,69 @@ export class UnsafeLocalSandboxProvider implements SandboxProvider {
     return this.options.allowUnsafeLocalExec === true;
   }
 
-  private resolveSafeCwd(rawCwd: string | undefined, dirs: UserDirectories, safeUserId: string): string {
+  private resolveSafeCwd(
+    rawCwd: string | undefined,
+    dirs: UserDirectories,
+    safeUserId: string,
+    useCustomWorkspace = false,
+  ): string {
     if (!rawCwd || !rawCwd.trim()) return dirs.workspaceDir;
     const trimmed = rawCwd.trim();
     const wsReal = fs.realpathSync(dirs.workspaceDir);
     if (trimmed === dirs.workspaceDir || trimmed === wsReal || trimmed === '/workspace') {
       return wsReal;
     }
-    const rel = trimmed.startsWith('/workspace/')
-      ? trimmed.slice('/workspace/'.length)
-      : path.isAbsolute(trimmed)
-        ? trimmed.startsWith(wsReal + path.sep)
-          ? path.relative(wsReal, trimmed)
-          : (() => {
-              throw new Error(`sandbox: access denied outside workspace (${rawCwd})`);
-            })()
-        : trimmed;
-    if (this.options.explicitWorkspacesDir) {
+    const wsResolved = path.resolve(dirs.workspaceDir);
+    let rel: string | undefined;
+    if (trimmed.startsWith('/workspace/')) {
+      rel = trimmed.slice('/workspace/'.length);
+    } else if (path.isAbsolute(trimmed)) {
+      const norm = path.resolve(trimmed);
+      for (const prefix of new Set([wsReal, wsResolved])) {
+        if (norm === prefix) return wsReal;
+        if (norm.startsWith(prefix + path.sep)) {
+          rel = path.relative(prefix, norm);
+          break;
+        }
+      }
+      if (rel === undefined) {
+        throw new Error(
+          `sandbox: access denied outside workspace (${rawCwd}); only paths under your isolated workspace (${wsReal}) are accessible`,
+        );
+      }
+    } else {
+      rel = trimmed;
+    }
+    if (useCustomWorkspace) {
       const candidate = path.resolve(wsReal, rel);
       if (candidate !== wsReal && !candidate.startsWith(wsReal + path.sep)) {
         throw new Error(`sandbox: path traversal denied (${rawCwd})`);
+      }
+      if (fs.existsSync(candidate)) {
+        const real = fs.realpathSync(candidate);
+        if (real !== wsReal && !real.startsWith(wsReal + path.sep)) {
+          throw new Error(`sandbox: symlink escape denied (${rawCwd})`);
+        }
+        return real;
+      }
+      let ancestor = path.dirname(candidate);
+      const suffix: string[] = [path.basename(candidate)];
+      while (!fs.existsSync(ancestor)) {
+        const parent = path.dirname(ancestor);
+        if (parent === ancestor) break;
+        suffix.push(path.basename(ancestor));
+        ancestor = parent;
+      }
+      if (fs.existsSync(ancestor)) {
+        const ancestorReal = fs.realpathSync(ancestor);
+        if (ancestorReal !== wsReal && !ancestorReal.startsWith(wsReal + path.sep)) {
+          throw new Error(`sandbox: symlink escape denied (${rawCwd})`);
+        }
+        const finalPath = path.resolve(ancestorReal, ...suffix.reverse());
+        if (finalPath !== wsReal && !finalPath.startsWith(wsReal + path.sep)) {
+          throw new Error(`sandbox: path traversal denied (${rawCwd})`);
+        }
+        return finalPath;
       }
       return candidate;
     }
@@ -87,6 +130,7 @@ export class UnsafeLocalSandboxProvider implements SandboxProvider {
         usersDir: this.options.usersDir,
         workspacesDir: this.options.workspacesDir,
         explicitWorkspacesDir: this.options.explicitWorkspacesDir,
+        workspaceDirOverride: execOptions.workspaceDirOverride,
         createVenv: true,
       },
       safeUserId,
@@ -96,7 +140,10 @@ export class UnsafeLocalSandboxProvider implements SandboxProvider {
       await ensureUserPythonVenv(this.options.usersDir, safeUserId, { venvDirOverride: dirs.venvDir });
     }
 
-    const cwd = this.resolveSafeCwd(execOptions.cwd, dirs, safeUserId);
+    const useCustomWorkspace = Boolean(
+      this.options.explicitWorkspacesDir || (execOptions.workspaceDirOverride && execOptions.workspaceDirOverride.trim() !== ''),
+    );
+    const cwd = this.resolveSafeCwd(execOptions.cwd, dirs, safeUserId, useCustomWorkspace);
     const env = buildLandlockEnv(dirs, execOptions.extraEnv);
     const res = await spawnWithLimits({
       binary: argv[0]!,

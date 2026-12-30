@@ -725,6 +725,7 @@ export function createHttpMiddleware(deps) {
                             usersDir: config.usersDir,
                             workspacesDir: config.workspacesDir,
                             explicitWorkspacesDir: config.explicitWorkspacesDir,
+                            workspaceDirOverride: auth.user.workspacePath,
                         }, auth.user.id));
                     const existingBytes = fs.existsSync(dest) ? fs.lstatSync(dest).size : 0;
                     try {
@@ -1202,10 +1203,12 @@ async function handleAdminApi(deps, adminUserId, method, pathname, url, req, res
                 await sandboxManager.destroy(targetUserId, wipeWorkspace);
             }
             else {
+                const targetUser = repo.getUserById(targetUserId);
                 const dirs = resolveUserSandboxDirs({
                     usersDir: config.usersDir,
                     workspacesDir: config.workspacesDir,
                     explicitWorkspacesDir: config.explicitWorkspacesDir,
+                    workspaceDirOverride: targetUser?.workspacePath,
                 }, targetUserId);
                 if (mode !== 'kill') {
                     if (fs.existsSync(dirs.tmpDir))
@@ -1215,7 +1218,12 @@ async function handleAdminApi(deps, adminUserId, method, pathname, url, req, res
                     if (wipeWorkspace && fs.existsSync(dirs.workspaceDir)) {
                         fs.rmSync(dirs.workspaceDir, { recursive: true, force: true });
                     }
-                    ensureUserDirectories(config.usersDir, targetUserId);
+                    resolveUserSandboxDirs({
+                        usersDir: config.usersDir,
+                        workspacesDir: config.workspacesDir,
+                        explicitWorkspacesDir: config.explicitWorkspacesDir,
+                        workspaceDirOverride: targetUser?.workspacePath,
+                    }, targetUserId);
                 }
             }
             repo.writeAuditLog({

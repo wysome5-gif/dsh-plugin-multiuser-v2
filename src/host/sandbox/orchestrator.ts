@@ -90,15 +90,18 @@ export class SandboxOrchestrator {
   }
 
   resolveUserDirs(userId: string, createVenv = false): UserDirectories {
-    const { config } = this.deps;
+    const { config, repo } = this.deps;
+    const safeId = validateUserId(userId);
+    const user = repo.getUserById(safeId);
     return resolveUserSandboxDirs(
       {
         usersDir: config.usersDir,
         workspacesDir: config.workspacesDir,
         explicitWorkspacesDir: config.explicitWorkspacesDir,
+        workspaceDirOverride: user?.workspacePath,
         createVenv,
       },
-      userId,
+      safeId,
     );
   }
 
@@ -197,10 +200,14 @@ export class SandboxOrchestrator {
         ? execOpts.readOnlyWorkspace
         : policy.executionMode === 'readonly';
 
+    const user = this.deps.repo.getUserById(safeId);
+    const workspaceDirOverride = execOpts.workspaceDirOverride ?? user?.workspacePath;
+
     try {
       const res = await provider.execute({
         ...execOpts,
         userId: safeId,
+        workspaceDirOverride,
         allowNetwork,
         proxyUrl,
         readOnlyWorkspace,
@@ -288,12 +295,8 @@ export class SandboxOrchestrator {
       fs.rmSync(dirs.workspaceDir, { recursive: true, force: true });
     }
 
-    // Re-ensure clean 0700 isolated directory tree
-    if (this.deps.config.explicitWorkspacesDir) {
-      this.resolveUserDirs(safeId, false);
-    } else {
-      ensureUserDirectories(this.deps.config.usersDir, safeId);
-    }
+    // Re-ensure clean 0700 isolated directory tree (honoring legacy workspacePath if set)
+    this.resolveUserDirs(safeId, false);
     this.invalidateStorageCache(safeId);
     return { killedProcesses };
   }

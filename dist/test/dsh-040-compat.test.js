@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { ALWAYS_ALLOWED_BASE_TOOLS, MANDATORY_DENY_TOOLS, } from '../host/guard/agent-guard.js';
-import { apply, classifyPluginRisk, createMultiuserRemoteAccessPolicy, createSandboxToolGuards, evaluateRpcAccess, executeToolInSandbox, extractUsageTokens, hashPassword, inject, MultiuserRepository, QuotaGuard, resolveConfig, validateWorkspaceFileRpcArgs, } from '../host/index.js';
+import { apply, buildLandlockArgs, classifyPluginRisk, createMultiuserRemoteAccessPolicy, createSandboxToolGuards, evaluateRpcAccess, executeToolInSandbox, extractUsageTokens, hashPassword, inject, MultiuserRepository, QuotaGuard, resolveBwrapCwd, resolveConfig, resolveUserSandboxDirs, SandboxOrchestrator, SandboxProviderResolver, UnsafeLocalSandboxProvider, validateWorkspaceFileRpcArgs, } from '../host/index.js';
 function makeTempDir(prefix) {
     return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
@@ -517,5 +517,152 @@ test('DSH 0.4.0-rc.1 plugin risk classification covers system_core, admin_only, 
     assert.equal(query.layer, 'business');
     assert.equal(query.group, 'basic_chat');
     assert.ok(query.tools.includes('session_event_read'));
+});
+test('migrated v0.1 workspacePath works across SandboxOrchestrator, UnsafeLocal, Landlock, and Bwrap while blocking host escapes', async () => {
+    const tmp = makeTempDir('dsh-legacy-ws-');
+    const legacyWs = path.join(tmp, 'workspaces', 'u_legacy_v1');
+    const outsideDir = path.join(tmp, 'host_secret');
+    fs.mkdirSync(legacyWs, { recursive: true });
+    fs.mkdirSync(outsideDir, { recursive: true });
+    const outsideFile = path.join(outsideDir, 'secret.txt');
+    fs.writeFileSync(outsideFile, 'top-secret', 'utf8');
+    const existingLegacyFile = path.join(legacyWs, 'legacy.txt');
+    fs.writeFileSync(existingLegacyFile, 'from-v1', 'utf8');
+    const symlinkToOutside = path.join(legacyWs, 'sym_escape.txt');
+    fs.symlinkSync(outsideFile, symlinkToOutside);
+    const symlinkDirEscape = path.join(legacyWs, 'sym_dir_escape');
+    fs.symlinkSync(outsideDir, symlinkDirEscape);
+    const repo = new MultiuserRepository(':memory:');
+    try {
+        const config = resolveConfig({
+            dataDir: tmp,
+            sandboxEnabled: true,
+            sandboxProvider: 'unsafe-local',
+            allowUnsafeLocalExec: true,
+        });
+        // Explicitly assert we are testing the default v0.2/v0.3 layout (explicitWorkspacesDir === false)
+        assert.equal(config.explicitWorkspacesDir, false);
+        const pw = await hashPassword('LegacyPass123!');
+        repo.createUser({
+            id: 'u_legacy_v1',
+            username: 'legacyuser',
+            passwordHash: pw,
+            role: 'user',
+            workspacePath: legacyWs,
+        });
+        repo.assignSessionOwner('sess_legacy', 'u_legacy_v1');
+        const unsafeProvider = UnsafeLocalSandboxProvider.fromConfig(config);
+        const resolver = SandboxProviderResolver.fromConfig(config);
+        const orchestrator = new SandboxOrchestrator({ config, repo, resolver });
+        // 1. Orchestrator resolves authoritative legacy workspacePath & counts its files
+        const resolvedDirs = orchestrator.resolveUserDirs('u_legacy_v1');
+        assert.equal(resolvedDirs.workspaceDir, path.resolve(legacyWs));
+        const storage = orchestrator.getUserStorage('u_legacy_v1', true);
+        assert.ok(storage.totalBytes >= Buffer.byteLength('from-v1', 'utf8'));
+        // 2. bash (pwd), write, read, glob succeed inside legacy v0.1 workspace
+        const pwdRes = await executeToolInSandbox({
+            name: 'bash',
+            args: { command: 'pwd', workdir: legacyWs },
+            hostWorkspacePath: legacyWs,
+            userId: 'u_legacy_v1',
+            provider: unsafeProvider,
+            orchestrator,
+        });
+        assert.equal(pwdRes.isError, false, pwdRes.error?.message);
+        assert.equal((pwdRes.value?.stdout?.text ?? '').trim(), fs.realpathSync(legacyWs));
+        const writeRes = await executeToolInSandbox({
+            name: 'write',
+            args: { file_path: path.join(legacyWs, 'created.txt'), content: 'hello-legacy' },
+            hostWorkspacePath: legacyWs,
+            userId: 'u_legacy_v1',
+            provider: unsafeProvider,
+            orchestrator,
+        });
+        assert.equal(writeRes.isError, false, writeRes.error?.message);
+        const readRes = await executeToolInSandbox({
+            name: 'read',
+            args: { file_path: path.join(legacyWs, 'created.txt') },
+            hostWorkspacePath: legacyWs,
+            userId: 'u_legacy_v1',
+            provider: unsafeProvider,
+            orchestrator,
+        });
+        assert.equal(readRes.isError, false, readRes.error?.message);
+        assert.ok(readRes.content[0]?.text.includes('hello-legacy'));
+        const globRes = await executeToolInSandbox({
+            name: 'glob',
+            args: { pattern: '*.txt' },
+            hostWorkspacePath: legacyWs,
+            userId: 'u_legacy_v1',
+            provider: unsafeProvider,
+            orchestrator,
+        });
+        assert.equal(globRes.isError, false, globRes.error?.message);
+        assert.ok(globRes.content[0]?.text.includes('legacy.txt'));
+        assert.ok(globRes.content[0]?.text.includes('created.txt'));
+        // 3. Escapes & symlinks outside legacy workspace are strictly blocked
+        const etcWorkdir = await executeToolInSandbox({
+            name: 'bash',
+            args: { command: 'pwd', workdir: '/etc' },
+            hostWorkspacePath: legacyWs,
+            userId: 'u_legacy_v1',
+            provider: unsafeProvider,
+            orchestrator,
+        });
+        assert.equal(etcWorkdir.isError, true);
+        assert.equal(etcWorkdir.error?.code, 'SANDBOX_ACCESS_DENIED');
+        const etcRead = await executeToolInSandbox({
+            name: 'read',
+            args: { file_path: '/etc/hostname' },
+            hostWorkspacePath: legacyWs,
+            userId: 'u_legacy_v1',
+            provider: unsafeProvider,
+            orchestrator,
+        });
+        assert.equal(etcRead.isError, true);
+        assert.equal(etcRead.error?.code, 'SANDBOX_ACCESS_DENIED');
+        const symRead = await executeToolInSandbox({
+            name: 'read',
+            args: { file_path: symlinkToOutside },
+            hostWorkspacePath: legacyWs,
+            userId: 'u_legacy_v1',
+            provider: unsafeProvider,
+            orchestrator,
+        });
+        assert.equal(symRead.isError, true);
+        assert.equal(symRead.error?.code, 'SANDBOX_ACCESS_DENIED');
+        const symWorkdir = await unsafeProvider.execute({
+            userId: 'u_legacy_v1',
+            command: 'pwd',
+            cwd: symlinkDirEscape,
+            workspaceDirOverride: legacyWs,
+        }).then(() => ({ ok: true }), (err) => ({ ok: false, message: String(err) }));
+        assert.equal(symWorkdir.ok, false);
+        assert.ok(symWorkdir.message.includes('symlink escape denied'));
+        // 4. Bwrap cwd normalization accepts legacy workspace & rejects /etc
+        assert.equal(resolveBwrapCwd(legacyWs, legacyWs), '/workspace');
+        assert.equal(resolveBwrapCwd(path.join(legacyWs, 'sub'), legacyWs), '/workspace/sub');
+        assert.throws(() => resolveBwrapCwd('/etc', legacyWs), /access denied outside \/workspace/);
+        // 5. Landlock directory resolution & args honor workspaceDirOverride
+        const landlockDirs = resolveUserSandboxDirs({
+            usersDir: config.usersDir,
+            workspacesDir: config.workspacesDir,
+            explicitWorkspacesDir: false,
+            workspaceDirOverride: legacyWs,
+        }, 'u_legacy_v1');
+        assert.equal(landlockDirs.workspaceDir, path.resolve(legacyWs));
+        const llArgs = buildLandlockArgs({
+            workspaceDir: landlockDirs.workspaceDir,
+            venvDir: landlockDirs.venvDir,
+            tmpDir: landlockDirs.tmpDir,
+            argv: ['/bin/sh', '-c', 'pwd'],
+        });
+        const rwIdx = llArgs.indexOf(path.resolve(legacyWs));
+        assert.ok(rwIdx > 0 && llArgs[rwIdx - 1] === '--rw', 'landlock args must mount legacy workspacePath rw');
+    }
+    finally {
+        repo.close();
+        fs.rmSync(tmp, { recursive: true, force: true });
+    }
 });
 //# sourceMappingURL=dsh-040-compat.test.js.map

@@ -43,6 +43,7 @@ export class DockerSandboxProvider {
             usersDir: this.config.usersDir,
             workspacesDir: this.config.workspacesDir,
             explicitWorkspacesDir: this.config.explicitWorkspacesDir,
+            workspaceDirOverride: options.workspaceDirOverride,
         }, safeUserId);
         const containerName = await this.manager.ensureRunning(safeUserId);
         this.manager.touch(safeUserId);

@@ -27,6 +27,8 @@ export interface SandboxExecuteOptions {
     readonly maxOutputBytes?: number;
     /** Force lazy creation of `users/<userId>/venv` before execution. */
     readonly ensurePythonVenv?: boolean;
+    /** Authoritative host workspace directory recorded for this user (e.g. legacy v0.1 `workspaces/<userId>`). */
+    readonly workspaceDirOverride?: string;
     /** Optional non-sensitive extra env vars (filtered against `SENSITIVE_ENV_KEY_RE`). */
     readonly extraEnv?: Readonly<Record<string, string>>;
 }
@@ -87,5 +89,6 @@ export declare function resolveUserSandboxDirs(options: {
     readonly usersDir: string;
     readonly workspacesDir?: string;
     readonly explicitWorkspacesDir?: boolean;
+    readonly workspaceDirOverride?: string;
     readonly createVenv?: boolean;
 }, userId: string): UserDirectories;

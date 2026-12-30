@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import { ensureUserDirectories, validateUserId } from '../storage/paths.js';
+import { validateUserId } from '../storage/paths.js';
 import { detectPrlimit } from './process-runner.js';
 import { resolveUserSandboxDirs, } from './provider.js';
 import { scanUserStorageStats } from './storage-quota.js';
@@ -42,13 +42,16 @@ export class SandboxOrchestrator {
         return entry;
     }
     resolveUserDirs(userId, createVenv = false) {
-        const { config } = this.deps;
+        const { config, repo } = this.deps;
+        const safeId = validateUserId(userId);
+        const user = repo.getUserById(safeId);
         return resolveUserSandboxDirs({
             usersDir: config.usersDir,
             workspacesDir: config.workspacesDir,
             explicitWorkspacesDir: config.explicitWorkspacesDir,
+            workspaceDirOverride: user?.workspacePath,
             createVenv,
-        }, userId);
+        }, safeId);
     }
     resolveEffectivePolicy(userId) {
         return this.deps.repo.resolveEffectivePermissions(userId, this.deps.config).sandboxPolicy;
@@ -124,10 +127,13 @@ export class SandboxOrchestrator {
         const readOnlyWorkspace = execOpts.readOnlyWorkspace !== undefined
             ? execOpts.readOnlyWorkspace
             : policy.executionMode === 'readonly';
+        const user = this.deps.repo.getUserById(safeId);
+        const workspaceDirOverride = execOpts.workspaceDirOverride ?? user?.workspacePath;
         try {
             const res = await provider.execute({
                 ...execOpts,
                 userId: safeId,
+                workspaceDirOverride,
                 allowNetwork,
                 proxyUrl,
                 readOnlyWorkspace,
@@ -212,13 +218,8 @@ export class SandboxOrchestrator {
         if (wipeWorkspace && fs.existsSync(dirs.workspaceDir)) {
             fs.rmSync(dirs.workspaceDir, { recursive: true, force: true });
         }
-        // Re-ensure clean 0700 isolated directory tree
-        if (this.deps.config.explicitWorkspacesDir) {
-            this.resolveUserDirs(safeId, false);
-        }
-        else {
-            ensureUserDirectories(this.deps.config.usersDir, safeId);
-        }
+        // Re-ensure clean 0700 isolated directory tree (honoring legacy workspacePath if set)
+        this.resolveUserDirs(safeId, false);
         this.invalidateStorageCache(safeId);
         return { killedProcesses };
     }

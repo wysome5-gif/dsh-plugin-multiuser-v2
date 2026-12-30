@@ -52,6 +52,7 @@ export class DockerSandboxProvider implements SandboxProvider {
         usersDir: this.config.usersDir,
         workspacesDir: this.config.workspacesDir,
         explicitWorkspacesDir: this.config.explicitWorkspacesDir,
+        workspaceDirOverride: options.workspaceDirOverride,
       },
       safeUserId,
     );

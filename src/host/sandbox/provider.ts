@@ -31,6 +31,8 @@ export interface SandboxExecuteOptions {
   readonly maxOutputBytes?: number;
   /** Force lazy creation of `users/<userId>/venv` before execution. */
   readonly ensurePythonVenv?: boolean;
+  /** Authoritative host workspace directory recorded for this user (e.g. legacy v0.1 `workspaces/<userId>`). */
+  readonly workspaceDirOverride?: string;
   /** Optional non-sensitive extra env vars (filtered against `SENSITIVE_ENV_KEY_RE`). */
   readonly extraEnv?: Readonly<Record<string, string>>;
 }
@@ -144,11 +146,36 @@ export function resolveUserSandboxDirs(
     readonly usersDir: string;
     readonly workspacesDir?: string;
     readonly explicitWorkspacesDir?: boolean;
+    readonly workspaceDirOverride?: string;
     readonly createVenv?: boolean;
   },
   userId: string,
 ): UserDirectories {
   const safeId = validateUserId(userId);
+  if (options.workspaceDirOverride !== undefined && options.workspaceDirOverride.trim() !== '') {
+    const rawOverride = options.workspaceDirOverride.trim();
+    if (rawOverride.includes('\0') || !path.isAbsolute(rawOverride)) {
+      throw new Error('multiuser: workspaceDirOverride must be an absolute path');
+    }
+    const baseDirs = ensureUserDirectories(options.usersDir, safeId, { createVenv: options.createVenv });
+    const workspaceDir = path.resolve(rawOverride);
+    const uploadsDir = path.join(workspaceDir, 'uploads');
+    fs.mkdirSync(workspaceDir, { recursive: true, mode: 0o700 });
+    fs.mkdirSync(uploadsDir, { recursive: true, mode: 0o700 });
+    try {
+      fs.chmodSync(workspaceDir, 0o700);
+      fs.chmodSync(uploadsDir, 0o700);
+    } catch {
+      // Non-fatal on filesystems without POSIX chmod
+    }
+    return {
+      userRoot: baseDirs.userRoot,
+      workspaceDir,
+      uploadsDir,
+      venvDir: baseDirs.venvDir,
+      tmpDir: baseDirs.tmpDir,
+    };
+  }
   if (!options.explicitWorkspacesDir || !options.workspacesDir) {
     return ensureUserDirectories(options.usersDir, safeId, { createVenv: options.createVenv });
   }

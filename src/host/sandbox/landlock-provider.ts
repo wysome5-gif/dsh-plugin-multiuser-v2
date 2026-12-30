@@ -240,7 +240,12 @@ export class LandlockSandboxProvider implements SandboxProvider {
     return false;
   }
 
-  private resolveSafeCwd(rawCwd: string | undefined, dirs: UserDirectories, safeUserId: string): string {
+  private resolveSafeCwd(
+    rawCwd: string | undefined,
+    dirs: UserDirectories,
+    safeUserId: string,
+    useCustomWorkspace = false,
+  ): string {
     if (!rawCwd || !rawCwd.trim()) return dirs.workspaceDir;
     const trimmed = rawCwd.trim();
     const wsReal = fs.realpathSync(dirs.workspaceDir);
@@ -249,21 +254,31 @@ export class LandlockSandboxProvider implements SandboxProvider {
     }
     if (trimmed.startsWith('/workspace/')) {
       const rel = trimmed.slice('/workspace/'.length);
-      return this.options.explicitWorkspacesDir
+      return useCustomWorkspace
         ? this.safeResolveUnderExplicitWs(wsReal, rel)
         : resolveSafeUserPath(this.options.usersDir, safeUserId, rel, 'workspace');
     }
     if (path.isAbsolute(trimmed)) {
       const norm = path.resolve(trimmed);
-      if (norm.startsWith(wsReal + path.sep)) {
-        const rel = path.relative(wsReal, norm);
-        return this.options.explicitWorkspacesDir
+      const wsResolved = path.resolve(dirs.workspaceDir);
+      let rel: string | undefined;
+      for (const prefix of new Set([wsReal, wsResolved])) {
+        if (norm === prefix) return wsReal;
+        if (norm.startsWith(prefix + path.sep)) {
+          rel = path.relative(prefix, norm);
+          break;
+        }
+      }
+      if (rel !== undefined) {
+        return useCustomWorkspace
           ? this.safeResolveUnderExplicitWs(wsReal, rel)
           : resolveSafeUserPath(this.options.usersDir, safeUserId, rel, 'workspace');
       }
-      throw new Error(`sandbox: access denied outside workspace (${rawCwd})`);
+      throw new Error(
+        `sandbox: access denied outside workspace (${rawCwd}); only paths under your isolated workspace (${wsReal}) are accessible`,
+      );
     }
-    return this.options.explicitWorkspacesDir
+    return useCustomWorkspace
       ? this.safeResolveUnderExplicitWs(wsReal, trimmed)
       : resolveSafeUserPath(this.options.usersDir, safeUserId, trimmed, 'workspace');
   }
@@ -279,6 +294,26 @@ export class LandlockSandboxProvider implements SandboxProvider {
         throw new Error(`sandbox: symlink escape denied (${rel})`);
       }
       return real;
+    }
+    // Verify the deepest existing ancestor stays inside wsReal (blocks parent symlink escapes)
+    let ancestor = path.dirname(candidate);
+    const suffix: string[] = [path.basename(candidate)];
+    while (!fs.existsSync(ancestor)) {
+      const parent = path.dirname(ancestor);
+      if (parent === ancestor) break;
+      suffix.push(path.basename(ancestor));
+      ancestor = parent;
+    }
+    if (fs.existsSync(ancestor)) {
+      const ancestorReal = fs.realpathSync(ancestor);
+      if (ancestorReal !== wsReal && !ancestorReal.startsWith(wsReal + path.sep)) {
+        throw new Error(`sandbox: symlink escape denied (${rel})`);
+      }
+      const finalPath = path.resolve(ancestorReal, ...suffix.reverse());
+      if (finalPath !== wsReal && !finalPath.startsWith(wsReal + path.sep)) {
+        throw new Error(`sandbox: path traversal denied (${rel})`);
+      }
+      return finalPath;
     }
     return candidate;
   }
@@ -296,6 +331,7 @@ export class LandlockSandboxProvider implements SandboxProvider {
         usersDir: this.options.usersDir,
         workspacesDir: this.options.workspacesDir,
         explicitWorkspacesDir: this.options.explicitWorkspacesDir,
+        workspaceDirOverride: execOptions.workspaceDirOverride,
         createVenv: true,
       },
       safeUserId,
@@ -312,7 +348,10 @@ export class LandlockSandboxProvider implements SandboxProvider {
       await venvFn(this.options.usersDir, safeUserId, dirs.venvDir);
     }
 
-    const cwd = this.resolveSafeCwd(execOptions.cwd, dirs, safeUserId);
+    const useCustomWorkspace = Boolean(
+      this.options.explicitWorkspacesDir || (execOptions.workspaceDirOverride && execOptions.workspaceDirOverride.trim() !== ''),
+    );
+    const cwd = this.resolveSafeCwd(execOptions.cwd, dirs, safeUserId, useCustomWorkspace);
     const allowNetwork = execOptions.allowNetwork ?? this.defaultAllowNetwork;
     const landlockArgs = buildLandlockArgs({
       workspaceDir: dirs.workspaceDir,

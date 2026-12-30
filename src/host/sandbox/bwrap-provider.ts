@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
 import type { ResolvedMultiuserConfig } from '../../shared/types.js';
 import { validateUserId } from '../storage/paths.js';
@@ -34,6 +35,14 @@ export interface BuildBwrapArgsInput {
   readonly argv: readonly string[];
 }
 
+function safeRealpath(targetPath: string): string {
+  try {
+    return fs.realpathSync(targetPath);
+  } catch {
+    return path.resolve(targetPath);
+  }
+}
+
 /**
  * Normalize a cwd path into the `/workspace` mount namespace of `bwrap`.
  * Rejects escapes outside `/workspace`.
@@ -45,14 +54,17 @@ export function resolveBwrapCwd(rawCwd: string | undefined, hostWorkspaceDir: st
     throw new Error('sandbox: invalid cwd containing NUL byte');
   }
   const hostWs = path.resolve(hostWorkspaceDir);
-  if (trimmed === hostWs) return BWRAP_WORKSPACE_MOUNT;
-  if (trimmed.startsWith(hostWs + path.sep)) {
-    const rel = trimmed.slice(hostWs.length + 1).split(path.sep).join('/');
-    const norm = path.posix.normalize(`${BWRAP_WORKSPACE_MOUNT}/${rel}`);
-    if (norm !== BWRAP_WORKSPACE_MOUNT && !norm.startsWith(`${BWRAP_WORKSPACE_MOUNT}/`)) {
-      throw new Error(`sandbox: access denied outside /workspace (${rawCwd})`);
+  const hostWsReal = safeRealpath(hostWs);
+  for (const prefix of new Set([hostWs, hostWsReal])) {
+    if (trimmed === prefix) return BWRAP_WORKSPACE_MOUNT;
+    if (trimmed.startsWith(prefix + path.sep)) {
+      const rel = trimmed.slice(prefix.length + 1).split(path.sep).join('/');
+      const norm = path.posix.normalize(`${BWRAP_WORKSPACE_MOUNT}/${rel}`);
+      if (norm !== BWRAP_WORKSPACE_MOUNT && !norm.startsWith(`${BWRAP_WORKSPACE_MOUNT}/`)) {
+        throw new Error(`sandbox: access denied outside /workspace (${rawCwd})`);
+      }
+      return norm;
     }
-    return norm;
   }
   const candidate = trimmed.startsWith('/')
     ? path.posix.normalize(trimmed)
@@ -244,6 +256,7 @@ export class BwrapSandboxProvider implements SandboxProvider {
         usersDir: this.options.usersDir,
         workspacesDir: this.options.workspacesDir,
         explicitWorkspacesDir: this.options.explicitWorkspacesDir,
+        workspaceDirOverride: execOptions.workspaceDirOverride,
         createVenv: true,
       },
       safeUserId,
