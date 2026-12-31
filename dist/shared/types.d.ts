@@ -387,8 +387,10 @@ export interface MultiuserPluginConfig {
     sandboxProxyUrl?: string;
     /** Path to dsh daemon entry inside the sandbox image. */
     sandboxDaemonPath?: string;
-    /** Max file upload size in bytes for /files/upload. */
+    /** Max file upload size in bytes for /files/upload and /api/session/uploadFileBinary. */
     maxUploadBytes?: number;
+    /** Optional custom system prompt guidelines injected in Task Mode (`standard`). */
+    taskModePrompt?: string;
     /** Hard-coded optional list of high-risk plugins explicitly marked unsafe for regular users. */
     dangerousPlugins?: string[];
     /** Custom password-free login paths allowed without session cookie. */
@@ -436,6 +438,7 @@ export interface ResolvedMultiuserConfig {
     readonly sandboxProxyUrl?: string;
     readonly sandboxDaemonPath: string;
     readonly maxUploadBytes: number;
+    readonly taskModePrompt: string;
     readonly dangerousPlugins: readonly string[];
     readonly publicPaths: readonly string[];
     readonly ldapDefaults: LdapConfig;

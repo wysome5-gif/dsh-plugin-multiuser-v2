@@ -15,6 +15,7 @@ import { classifyPluginRisk, normalizePluginId } from './guard/plugin-risk.js';
 import { QuotaGuard } from './guard/quota-guard.js';
 import { ALLOWED_USER_AGENT_PRESETS, createMultiuserRemoteAccessPolicy, } from './guard/rbac-policy.js';
 import { normalizeEndpoint } from './guard/rpc-guard.js';
+import { installTaskModePrompt } from './guard/task-mode-prompt.js';
 import { UserWorkspaceService, } from './guard/workspace-service.js';
 import { UserAttachmentMirror } from './sandbox/attachment-mirror.js';
 import { DockerSandboxProvider } from './sandbox/docker-provider.js';
@@ -69,7 +70,8 @@ export { createSandboxToolGuards, executeToolInSandbox, translatePathToContainer
 export { classifyPluginRisk, isHardBlockedPlugin, normalizePluginId, resolvePresetPluginIds, HARD_BLOCKED_PLUGINS, PLUGIN_GRANT_PRESETS, } from './guard/plugin-risk.js';
 export { BUILTIN_PLUGIN_CATALOG, DEFAULT_BUILTIN_BASIC_CHAT_PLUGIN_IDS, DEFAULT_BUILTIN_SANDBOX_PLUGIN_IDS, DEFAULT_BUILTIN_BASIC_AND_SANDBOX_PLUGIN_IDS, DEFAULT_BUILTIN_NETWORK_WEB_PLUGIN_IDS, lookupBuiltinPluginMeta, } from './guard/builtin-plugin-catalog.js';
 export { resolveLocalizedText, humanizePluginId, stripIncludePrefix, } from '../shared/localize.js';
-export { UserWorkspaceService, defaultCloudWorkspaceTitle } from './guard/workspace-service.js';
+export { DEFAULT_TASK_MODE_PROMPT, TASK_MODE_PROMPT_SECTION_NAME, TASK_MODE_PROMPT_ORDER, DEFAULT_CODING_AGENT_PREFIX, TASK_MODE_PERSONA_PREFIX, isTaskModeSession, rewriteTaskModeAssembly, installTaskModePrompt, } from './guard/task-mode-prompt.js';
+export { UserWorkspaceService, defaultCloudWorkspaceTitle, } from './guard/workspace-service.js';
 async function ensureBootstrapAdmin(repo, config, logger) {
     if (repo.countAdmins() > 0)
         return;
@@ -102,13 +104,10 @@ async function ensureBootstrapAdmin(repo, config, logger) {
     logger.info(`[multiuser] Bootstrapped initial admin account "${initUser}" (must_change_password=1).`);
 }
 export const TASK_MODE_DISPLAY_NAME = '任务模式';
-export const TASK_MODE_DISPLAY_DESCRIPTION = '处理代码、文件和资料，适合大多数任务。Agent 会按需使用隔离沙箱内的检索、编辑和终端等工具。';
-export const CHAT_MODE_DISPLAY_NAME = '聊天模式';
-export const CHAT_MODE_DISPLAY_DESCRIPTION = '接近 DeepSeek 网页端的轻量对话体验：不读写工作区文件，也不执行命令。';
+export const TASK_MODE_DISPLAY_DESCRIPTION = '高效技术方案与排障任务模式：优先依据已授权技能与官方文档直接给出解决方案，不主动外连服务或修改配置；支持分析上传文件与图片。';
 /**
  * Rename `standard` -> `任务模式` across all roles, and for regular users
- * restrict the visible preset roster strictly to `['chat', 'standard']`
- * (left = 聊天模式, right = 任务模式).
+ * restrict the visible preset roster strictly to `['standard']` (`任务模式` only).
  */
 export function projectAgentPresetRoster(roster, isRegularUser) {
     const renamed = roster.presets.map((entry) => {
@@ -116,14 +115,7 @@ export function projectAgentPresetRoster(roster, isRegularUser) {
             return {
                 ...entry,
                 name: TASK_MODE_DISPLAY_NAME,
-                description: entry.description ?? TASK_MODE_DISPLAY_DESCRIPTION,
-            };
-        }
-        if (isRegularUser && entry.id === 'chat') {
-            return {
-                ...entry,
-                name: entry.name ?? CHAT_MODE_DISPLAY_NAME,
-                description: entry.description ?? CHAT_MODE_DISPLAY_DESCRIPTION,
+                description: TASK_MODE_DISPLAY_DESCRIPTION,
             };
         }
         return entry;
@@ -133,15 +125,11 @@ export function projectAgentPresetRoster(roster, isRegularUser) {
     }
     const filtered = renamed
         .filter((entry) => ALLOWED_USER_AGENT_PRESETS.has(entry.id))
-        .sort((a, b) => (a.id === 'chat' ? -1 : 1) - (b.id === 'chat' ? -1 : 1));
-    const hasDefault = filtered.some((entry) => entry.isDefault);
-    const normalized = hasDefault
-        ? filtered
-        : filtered.map((entry) => ({
-            ...entry,
-            isDefault: entry.id === 'standard' || (filtered.length === 1 && entry.id === 'chat'),
-        }));
-    return { ...roster, presets: normalized };
+        .map((entry) => ({
+        ...entry,
+        isDefault: true,
+    }));
+    return { ...roster, presets: filtered };
 }
 /** Rename `standard` preset label to `任务模式` for Session Header display. */
 export function projectAgentPresetLabel(label) {
@@ -461,6 +449,8 @@ export async function apply(ctx, rawConfig = {}) {
             }
         }, 'dsh-plugin-multiuser: agentPresets projection');
     });
+    // ---- 2.65 Task Mode System Prompt Policy (solution-advisor behavior) ----
+    installTaskModePrompt(ctx, { config, repo, workspaceService });
     // ---- 4. Register Container Exec Host Provider (if available) ----
     if (execHostProvider) {
         ctx.inject(['toolExecHosts'], (execCtx) => {

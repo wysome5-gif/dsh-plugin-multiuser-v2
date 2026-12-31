@@ -5,7 +5,7 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import test from 'node:test';
 import { ALWAYS_ALLOWED_BASE_TOOLS, MANDATORY_DENY_TOOLS, } from '../host/guard/agent-guard.js';
-import { ActiveSessionRegistry, ALLOWED_USER_AGENT_PRESETS, apply, buildLandlockArgs, classifyPluginRisk, createHttpMiddleware, createMultiuserRemoteAccessPolicy, createSandboxToolGuards, DEFAULT_MAX_UPLOAD_BYTES, ensureSessionKey, ensureUserDirectories, evaluateRpcAccess, executeToolInSandbox, extractUsageTokens, hashPassword, inject, LoginRateLimiter, MultiuserRepository, parseCookie, projectAgentPresetLabel, projectAgentPresetRoster, QuotaGuard, resolveBwrapCwd, resolveConfig, resolveUserSandboxDirs, SandboxOrchestrator, SandboxProviderResolver, SESSION_FILE_UPLOAD_PATH, UnsafeLocalSandboxProvider, UserAttachmentMirror, validateWorkspaceFileRpcArgs, } from '../host/index.js';
+import { ActiveSessionRegistry, ALLOWED_USER_AGENT_PRESETS, apply, buildLandlockArgs, classifyPluginRisk, createHttpMiddleware, createMultiuserRemoteAccessPolicy, createSandboxToolGuards, DEFAULT_CODING_AGENT_PREFIX, DEFAULT_MAX_UPLOAD_BYTES, DEFAULT_TASK_MODE_PROMPT, ensureSessionKey, ensureUserDirectories, evaluateRpcAccess, executeToolInSandbox, extractUsageTokens, hashPassword, inject, installTaskModePrompt, isTaskModeSession, LoginRateLimiter, MultiuserRepository, parseCookie, projectAgentPresetLabel, projectAgentPresetRoster, QuotaGuard, resolveBwrapCwd, resolveConfig, resolveUserSandboxDirs, rewriteTaskModeAssembly, SandboxOrchestrator, SandboxProviderResolver, SESSION_FILE_UPLOAD_PATH, TASK_MODE_PERSONA_PREFIX, TASK_MODE_PROMPT_ORDER, TASK_MODE_PROMPT_SECTION_NAME, UnsafeLocalSandboxProvider, UserAttachmentMirror, validateWorkspaceFileRpcArgs, } from '../host/index.js';
 function makeTempDir(prefix) {
     return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
@@ -293,21 +293,19 @@ test('DSH 0.4.0-rc.1 RBAC policy allows required user actions and blocks admin/h
             assert.equal(checkPolicy(blocked, { kind: 'global' }).kind, 'deny', `policy must deny ${blocked}`);
             assert.equal(evaluateRpcAccess({ endpoint: blocked, payload: {}, peer: alicePeer, repo, quotaGuard: quota }).allow, false, `rpc guard must deny ${blocked}`);
         }
-        // agentPresets/select: allowed on own session ONLY for `chat` and `standard`
-        assert.deepEqual([...ALLOWED_USER_AGENT_PRESETS], ['chat', 'standard']);
-        for (const okPreset of ['chat', 'standard']) {
-            assert.equal(checkPolicy('agentPresets/select', { kind: 'session', id: 'sess_a' }, { agentPreset: okPreset }).kind, 'allow', `own session should allow preset ${okPreset}`);
-            assert.equal(checkPolicy('agentPresets/select', { kind: 'session', id: 'sess_b' }, { agentPreset: okPreset }).kind, 'deny', `other user session must deny preset ${okPreset}`);
-            assert.equal(evaluateRpcAccess({
-                endpoint: 'agentPresets/select',
-                payload: { sessionId: 'sess_a', agentPreset: okPreset },
-                peer: alicePeer,
-                repo,
-                quotaGuard: quota,
-            }).allow, true);
-            assert.equal(checkPolicy('session/create', { kind: 'global' }, { request: { agentPreset: okPreset } }).kind, 'allow');
-        }
-        for (const badPreset of ['ptc', 'minimal', 'cordis', 'custom-mode']) {
+        // agentPresets/select: allowed on own session ONLY for `standard` (`任务模式`)
+        assert.deepEqual([...ALLOWED_USER_AGENT_PRESETS], ['standard']);
+        assert.equal(checkPolicy('agentPresets/select', { kind: 'session', id: 'sess_a' }, { agentPreset: 'standard' }).kind, 'allow', 'own session should allow preset standard');
+        assert.equal(checkPolicy('agentPresets/select', { kind: 'session', id: 'sess_b' }, { agentPreset: 'standard' }).kind, 'deny', 'other user session must deny preset standard');
+        assert.equal(evaluateRpcAccess({
+            endpoint: 'agentPresets/select',
+            payload: { sessionId: 'sess_a', agentPreset: 'standard' },
+            peer: alicePeer,
+            repo,
+            quotaGuard: quota,
+        }).allow, true);
+        assert.equal(checkPolicy('session/create', { kind: 'global' }, { request: { agentPreset: 'standard' } }).kind, 'allow');
+        for (const badPreset of ['chat', 'ptc', 'minimal', 'cordis', 'custom-mode']) {
             assert.deepEqual(checkPolicy('agentPresets/select', { kind: 'session', id: 'sess_a' }, { agentPreset: badPreset }), { kind: 'deny', reason: 'agent-preset-not-allowed' });
             assert.deepEqual(checkPolicy('session/create', { kind: 'global' }, { request: { agentPreset: badPreset } }), { kind: 'deny', reason: 'agent-preset-not-allowed' });
             assert.equal(evaluateRpcAccess({
@@ -708,12 +706,12 @@ test('projectAgentPresetRoster and projectAgentPresetLabel rename standard -> �
             { id: 'custom-team', isDefault: false, order: 6 },
         ],
     };
-    // Regular user: ONLY [chat, standard], standard renamed to 任务模式, default normalized to standard
+    // Regular user: ONLY [standard], renamed to 任务模式, default = true
     const userRoster = projectAgentPresetRoster(fullRoster, true);
-    assert.deepEqual(userRoster.presets.map((p) => p.id), ['chat', 'standard']);
-    assert.equal(userRoster.presets[0]?.name, '聊天模式');
-    assert.equal(userRoster.presets[1]?.name, '任务模式');
-    assert.equal(userRoster.presets[1]?.isDefault, true);
+    assert.deepEqual(userRoster.presets.map((p) => p.id), ['standard']);
+    assert.equal(userRoster.presets[0]?.name, '任务模式');
+    assert.equal(userRoster.presets[0]?.isDefault, true);
+    assert.ok(userRoster.presets[0]?.description?.includes('不主动外连服务或修改配置'));
     // Admin: keeps all presets, with standard renamed to 任务模式
     const adminRoster = projectAgentPresetRoster(fullRoster, false);
     assert.equal(adminRoster.presets.length, 6);
@@ -724,6 +722,114 @@ test('projectAgentPresetRoster and projectAgentPresetLabel rename standard -> �
     assert.equal(projectAgentPresetLabel(stdLabel)?.name, '任务模式');
     assert.equal(projectAgentPresetLabel({ id: 'chat', name: '聊天模式' })?.name, '聊天模式');
     assert.equal(projectAgentPresetLabel(null), null);
+});
+test('Task Mode system prompt injects guidance and rewrites coding-agent persona for Task Mode sessions only', async () => {
+    // Default prompt covers all required behavioral rules
+    assert.ok(DEFAULT_TASK_MODE_PROMPT.includes('技能与官方文档优先'));
+    assert.ok(DEFAULT_TASK_MODE_PROMPT.includes('禁止未经要求探测本机或沙箱宿主机环境'));
+    assert.ok(DEFAULT_TASK_MODE_PROMPT.includes('禁止未经要求翻找历史文件或目标主机连接信息'));
+    assert.ok(DEFAULT_TASK_MODE_PROMPT.includes('不主动尝试连接任何外部服务'));
+    assert.ok(DEFAULT_TASK_MODE_PROMPT.includes('不主动修改任何配置文件'));
+    // Config override via option and env var
+    assert.equal(resolveConfig().taskModePrompt, DEFAULT_TASK_MODE_PROMPT);
+    assert.equal(resolveConfig({ taskModePrompt: '自定义任务提示词' }).taskModePrompt, '自定义任务提示词');
+    assert.equal(resolveConfig({}, { DSH_TASK_MODE_PROMPT: '来自环境变量的任务提示词' }).taskModePrompt, '来自环境变量的任务提示词');
+    const repo = new MultiuserRepository(':memory:');
+    try {
+        const pw = await hashPassword('Pass1234!');
+        repo.createUser({ id: 'u_admin', username: 'admin', passwordHash: pw, role: 'admin', workspacePath: '/tmp/admin' });
+        repo.createUser({ id: 'u_alice', username: 'alice', passwordHash: pw, role: 'user', workspacePath: '/tmp/alice' });
+        repo.assignSessionOwner('sess_user', 'u_alice');
+        repo.assignSessionOwner('sess_admin_std', 'u_admin');
+        repo.assignSessionOwner('sess_admin_cordis', 'u_admin');
+        repo.assignSessionOwner('sess_admin_ptc', 'u_admin');
+        repo.assignSessionOwner('sess_admin_default', 'u_admin');
+        const presetMap = {
+            sess_user: 'chat', // Even if an old session recorded `chat`, regular users still get Task Mode policy
+            sess_admin_std: 'standard',
+            sess_admin_cordis: 'cordis',
+            sess_admin_ptc: 'ptc',
+            sess_admin_default: null,
+        };
+        const fakeAgentPresets = {
+            defaultId: 'standard',
+            presetForSession: (s) => presetMap[s.id ?? ''] ?? null,
+        };
+        // Direct isTaskModeSession checks
+        assert.equal(isTaskModeSession({ session: { id: 'sess_user' }, repo, agentPresets: fakeAgentPresets }), true);
+        assert.equal(isTaskModeSession({ session: { id: 'sess_admin_std' }, repo, agentPresets: fakeAgentPresets }), true);
+        assert.equal(isTaskModeSession({ session: { id: 'sess_admin_default' }, repo, agentPresets: fakeAgentPresets }), true);
+        assert.equal(isTaskModeSession({ session: { id: 'sess_admin_cordis' }, repo, agentPresets: fakeAgentPresets }), false);
+        assert.equal(isTaskModeSession({ session: { id: 'sess_admin_ptc' }, repo, agentPresets: fakeAgentPresets }), false);
+        // Direct rewriteTaskModeAssembly check
+        const codingAssembly = {
+            sections: [{ name: 'deployment:persona-prefix', order: 0, text: DEFAULT_CODING_AGENT_PREFIX }],
+        };
+        const rewritten = rewriteTaskModeAssembly(codingAssembly, true);
+        assert.equal(rewritten.sections[0]?.text, TASK_MODE_PERSONA_PREFIX);
+        const untouched = rewriteTaskModeAssembly(codingAssembly, false);
+        assert.equal(untouched.sections[0]?.text, DEFAULT_CODING_AGENT_PREFIX);
+        // Full installTaskModePrompt wiring test against mock Cordis context
+        let registeredSection;
+        let assembleListener;
+        const systemPromptSvc = {
+            section(def) {
+                registeredSection = def;
+                return () => {
+                    registeredSection = undefined;
+                };
+            },
+        };
+        const mockCtx = {
+            logger: { info() { }, warn() { }, error() { }, debug() { } },
+            get(name) {
+                if (name === 'systemPrompt')
+                    return systemPromptSvc;
+                if (name === 'agentPresets')
+                    return fakeAgentPresets;
+                return undefined;
+            },
+            effect() {
+                return async () => { };
+            },
+            inject(deps, fn) {
+                if (deps.includes('systemPrompt')) {
+                    void fn(mockCtx);
+                }
+            },
+            on(event, listener) {
+                if (event === 'system-prompt/assemble') {
+                    assembleListener = listener;
+                }
+                return () => { };
+            },
+        };
+        const cfg = resolveConfig({ dataDir: os.tmpdir(), dbPath: ':memory:' });
+        installTaskModePrompt(mockCtx, { config: cfg, repo });
+        assert.ok(registeredSection);
+        assert.equal(registeredSection.name, TASK_MODE_PROMPT_SECTION_NAME);
+        assert.equal(registeredSection.order, TASK_MODE_PROMPT_ORDER);
+        assert.equal(registeredSection.interpolate, false);
+        assert.equal(registeredSection.text({ session: { id: 'sess_user' } }), DEFAULT_TASK_MODE_PROMPT);
+        assert.equal(registeredSection.text({ session: { id: 'sess_admin_std' } }), DEFAULT_TASK_MODE_PROMPT);
+        assert.equal(registeredSection.text({ session: { id: 'sess_admin_default' } }), DEFAULT_TASK_MODE_PROMPT);
+        assert.equal(registeredSection.text({ session: { id: 'sess_admin_cordis' } }), '');
+        assert.equal(registeredSection.text({ session: { id: 'sess_admin_ptc' } }), '');
+        assert.ok(assembleListener);
+        const userAssembly = {
+            sections: [{ name: 'deployment:persona-prefix', order: 0, text: DEFAULT_CODING_AGENT_PREFIX }],
+        };
+        const userOut = await assembleListener(userAssembly, { session: { id: 'sess_user' } }, async () => userAssembly);
+        assert.equal(userOut.sections[0]?.text, TASK_MODE_PERSONA_PREFIX);
+        const cordisAssembly = {
+            sections: [{ name: 'deployment:persona-prefix', order: 0, text: DEFAULT_CODING_AGENT_PREFIX }],
+        };
+        const cordisOut = await assembleListener(cordisAssembly, { session: { id: 'sess_admin_cordis' } }, async () => cordisAssembly);
+        assert.equal(cordisOut.sections[0]?.text, DEFAULT_CODING_AGENT_PREFIX);
+    }
+    finally {
+        repo.close();
+    }
 });
 async function dispatchHttp(middleware, opts) {
     const hdrs = {};

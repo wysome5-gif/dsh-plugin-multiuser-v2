@@ -2921,8 +2921,8 @@
         Object.defineProperty(exports, "__esModule", { value: true });
         exports.mountGeminiModeSwitcher = mountGeminiModeSwitcher;
         const theme_js_1 = require("./theme.js");
-        const upload_limit_guard_js_1 = require("./upload-limit-guard.js");
-        function makeModeSvg(pathD, size = 13) {
+        const TASK_MODE_TOOLTIP = '任务模式：优先依据已授权技能与文档直接提供解决方案，不主动外连服务或修改配置';
+        function makeSparkleSvg(size = 13) {
             const ns = 'http://www.w3.org/2000/svg';
             const svg = document.createElementNS(ns, 'svg');
             svg.setAttribute('width', String(size));
@@ -2935,65 +2935,32 @@
             svg.setAttribute('stroke-linejoin', 'round');
             svg.setAttribute('class', 'dsh-mu-mode-icon');
             const p = document.createElementNS(ns, 'path');
-            p.setAttribute('d', pathD);
+            p.setAttribute('d', 'M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3z');
             svg.appendChild(p);
             return svg;
         }
-        function createModeBar(compact, onPick) {
+        function createTaskModeBadge(compact) {
             const root = document.createElement('div');
             root.className = 'dsh-mu-root dsh-mu-mode-bar';
             root.setAttribute('data-mu-mode-bar', compact ? 'composer' : 'hero');
+            root.setAttribute('data-single', 'true');
             if (compact)
                 root.setAttribute('data-compact', 'true');
-            root.setAttribute('role', 'radiogroup');
-            root.setAttribute('aria-label', '会话模式切换');
-            const slider = document.createElement('div');
-            slider.className = 'dsh-mu-mode-slider';
-            slider.setAttribute('aria-hidden', 'true');
-            const chatBtn = document.createElement('button');
-            chatBtn.type = 'button';
-            chatBtn.className = 'dsh-mu-mode-btn';
-            chatBtn.setAttribute('role', 'radio');
-            chatBtn.setAttribute('data-mode', 'chat');
-            chatBtn.title = '聊天模式：轻量对话体验，不读写工作区文件，也不运行命令';
-            chatBtn.append(makeModeSvg('M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z', compact ? 12 : 13), Object.assign(document.createElement('span'), { textContent: '聊天模式' }));
-            chatBtn.addEventListener('click', (ev) => {
-                ev.stopPropagation();
-                onPick('chat');
-            });
-            const taskBtn = document.createElement('button');
-            taskBtn.type = 'button';
-            taskBtn.className = 'dsh-mu-mode-btn';
-            taskBtn.setAttribute('role', 'radio');
-            taskBtn.setAttribute('data-mode', 'standard');
-            taskBtn.title = '任务模式：可使用隔离沙箱文件、代码编辑与终端命令完成复杂任务';
-            taskBtn.append(makeModeSvg('M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3z', compact ? 12 : 13), Object.assign(document.createElement('span'), { textContent: '任务模式' }));
-            taskBtn.addEventListener('click', (ev) => {
-                ev.stopPropagation();
-                onPick('standard');
-            });
-            root.append(slider, chatBtn, taskBtn);
-            return { root, slider, chatBtn, taskBtn, compact };
-        }
-        function positionSlider(inst, active) {
-            const target = active === 'chat' ? inst.chatBtn : inst.taskBtn;
-            const pad = inst.compact ? 2 : 3;
-            const width = target.offsetWidth;
-            const left = target.offsetLeft;
-            if (width > 0) {
-                inst.slider.style.width = `${width}px`;
-                inst.slider.style.transform = `translateX(${Math.max(0, left - pad)}px)`;
-                inst.slider.style.opacity = '1';
-            }
+            root.setAttribute('role', 'status');
+            root.setAttribute('aria-label', '当前会话模式：任务模式');
+            root.title = TASK_MODE_TOOLTIP;
+            const pill = document.createElement('span');
+            pill.className = 'dsh-mu-mode-pill';
+            const label = document.createElement('span');
+            label.textContent = '任务模式';
+            pill.append(makeSparkleSvg(compact ? 12 : 13), label);
+            root.appendChild(pill);
+            return root;
         }
         /**
-         * Gemini-style left-right direct-click mode switcher (`聊天模式` | `任务模式`)
-         * mounted strictly for regular users (`role === 'user'`).
-         *
-         * Visually replaces DSH's native dropdown picker in both Hero
-         * (`[data-slot="conversation.hero.agentPreset"]`) and Composer
-         * (`[data-slot="conversation.input.left"] [data-plugin*="ui-agent-preset"]`),
-         * synchronizing live session state & switching via `ctx.remote.agentPresets.select`.
+         * Single Gemini-style `✦ 任务模式` pill badge for regular users (`role === 'user'`).
+         * Replaces DSH's native preset dropdown visually in Hero and Composer, and silently
+         * pins any blank regular-user session to `'standard'` if the host default differs.
          */
         function mountGeminiModeSwitcher(snapshot, clientCtx) {
             if (snapshot.role !== 'user' || typeof document === 'undefined') {
@@ -3001,15 +2968,10 @@
             }
             (0, theme_js_1.ensureDesignSystemStyles)();
             let disposed = false;
-            let activeMode = 'standard';
-            let defaultMode = 'standard';
-            let stagedMode;
-            let busy = false;
-            let locked = false;
-            let lastComposedSessionId;
             let sessionsSvc;
             let agentPresetsRemote;
             let unsubSessions;
+            const pinnedAttemptedSessions = new Set();
             const instances = new Set();
             const findCurrentSession = () => {
                 const byId = sessionsSvc?.list?.getSnapshot().byId;
@@ -3024,141 +2986,34 @@
                 const main = all.find((s) => (s.retainedBy?.mainView ?? 0) > 0);
                 return main ?? all.find((s) => s.blank === true);
             };
-            const renderState = () => {
-                for (const inst of [...instances]) {
-                    if (!inst.root.isConnected) {
-                        instances.delete(inst);
-                        continue;
-                    }
-                    inst.chatBtn.setAttribute('aria-checked', activeMode === 'chat' ? 'true' : 'false');
-                    inst.taskBtn.setAttribute('aria-checked', activeMode === 'standard' ? 'true' : 'false');
-                    inst.chatBtn.disabled = busy || locked;
-                    inst.taskBtn.disabled = busy || locked;
-                    if (locked) {
-                        inst.root.setAttribute('data-locked', 'true');
-                        inst.root.title = '当前会话已开始对话，模式已锁定（新建会话可重新选择）';
-                    }
-                    else {
-                        inst.root.removeAttribute('data-locked');
-                        inst.root.removeAttribute('title');
-                    }
-                    if (busy)
-                        inst.root.setAttribute('data-busy', 'true');
-                    else
-                        inst.root.removeAttribute('data-busy');
-                    positionSlider(inst, activeMode);
-                }
-            };
-            const commitPreset = async (sessionId, mode, prevMode) => {
-                if (!agentPresetsRemote?.select)
-                    return;
-                busy = true;
-                activeMode = mode;
-                renderState();
-                try {
-                    const res = await agentPresetsRemote.select(sessionId, mode);
-                    if (!res?.ok) {
-                        activeMode = prevMode;
-                        const reason = res?.error?.details?.reason ?? res?.error?.message ?? '服务拒绝切换';
-                        (0, upload_limit_guard_js_1.showFloatingToast)(`无法切换至「${mode === 'chat' ? '聊天模式' : '任务模式'}」：${reason}`, 'warning');
-                    }
-                    else if (res.value === 'chat' || res.value === 'standard') {
-                        activeMode = res.value;
-                    }
-                }
-                catch (err) {
-                    activeMode = prevMode;
-                    (0, upload_limit_guard_js_1.showFloatingToast)(`无法切换至「${mode === 'chat' ? '聊天模式' : '任务模式'}」：${err instanceof Error ? err.message : String(err)}`, 'warning');
-                }
-                finally {
-                    busy = false;
-                    renderState();
-                }
-            };
-            const handlePick = (target) => {
-                if (busy || disposed)
-                    return;
-                if (locked) {
-                    (0, upload_limit_guard_js_1.showFloatingToast)('当前会话已开始对话，模式已锁定；请新建会话后选择模式', 'warning');
-                    return;
-                }
-                const session = findCurrentSession();
-                if (session) {
-                    const isSelectable = session.blank === true ||
-                        session.projectionValues?.sessionListMetadata?.blank === true ||
-                        session.projectionValues?.agentPresetSelectable === true;
-                    if (!isSelectable) {
-                        locked = true;
-                        renderState();
-                        (0, upload_limit_guard_js_1.showFloatingToast)('当前会话已开始对话，模式已锁定；请新建会话后选择模式', 'warning');
-                        return;
-                    }
-                    const prev = activeMode;
-                    if (prev === target && !stagedMode)
-                        return;
-                    stagedMode = undefined;
-                    if (agentPresetsRemote?.select) {
-                        void commitPreset(session.id, target, prev);
-                    }
-                    else {
-                        activeMode = target;
-                        renderState();
-                    }
-                    return;
-                }
-                stagedMode = target;
-                activeMode = target;
-                renderState();
-            };
-            const syncFromSession = () => {
-                if (disposed || busy)
+            const ensurePinnedToTaskMode = () => {
+                if (disposed || !agentPresetsRemote?.select)
                     return;
                 const session = findCurrentSession();
-                if (!session) {
-                    locked = false;
-                    activeMode = stagedMode ?? defaultMode;
-                    renderState();
+                if (!session)
                     return;
-                }
-                const selectable = session.blank === true ||
-                    session.projectionValues?.sessionListMetadata?.blank === true ||
-                    session.projectionValues?.agentPresetSelectable === true;
-                locked = !selectable;
+                const isBlank = session.blank === true || session.projectionValues?.sessionListMetadata?.blank === true;
+                if (!isBlank || pinnedAttemptedSessions.has(session.id))
+                    return;
                 const recorded = session.projectionValues?.agentPreset;
-                if (recorded === 'chat' || recorded === 'standard') {
-                    if (stagedMode && session.blank === true && stagedMode !== recorded && agentPresetsRemote?.select) {
-                        const next = stagedMode;
-                        stagedMode = undefined;
-                        void commitPreset(session.id, next, recorded);
-                        return;
-                    }
-                    if (!stagedMode || session.blank !== true) {
-                        activeMode = recorded;
-                    }
-                    renderState();
+                if (recorded === 'standard')
+                    return;
+                if (recorded && recorded !== 'standard') {
+                    pinnedAttemptedSessions.add(session.id);
+                    void agentPresetsRemote.select(session.id, 'standard').catch(() => { });
                     return;
                 }
-                if (stagedMode && session.blank === true && agentPresetsRemote?.select) {
-                    const next = stagedMode;
-                    stagedMode = undefined;
-                    void commitPreset(session.id, next, activeMode);
-                    return;
-                }
-                if (session.id !== lastComposedSessionId && agentPresetsRemote?.composed) {
-                    lastComposedSessionId = session.id;
+                if (agentPresetsRemote.composed) {
+                    pinnedAttemptedSessions.add(session.id);
                     void agentPresetsRemote
                         .composed(session.id)
                         .then((res) => {
-                        if (disposed || findCurrentSession()?.id !== session.id)
+                        if (disposed || !res?.ok || res.value === 'standard')
                             return;
-                        if (res?.ok && (res.value === 'chat' || res.value === 'standard')) {
-                            activeMode = res.value;
-                            renderState();
-                        }
+                        return agentPresetsRemote?.select?.(session.id, 'standard');
                     })
                         .catch(() => { });
                 }
-                renderState();
             };
             const attachToHosts = () => {
                 if (disposed)
@@ -3166,30 +3021,32 @@
                 // 1. Hero view host slot (`conversation.hero.agentPreset`)
                 const heroSlot = document.querySelector('[data-slot="conversation.hero.agentPreset"]');
                 if (heroSlot && !heroSlot.querySelector('[data-mu-mode-bar="hero"]')) {
-                    const inst = createModeBar(false, handlePick);
-                    heroSlot.appendChild(inst.root);
-                    instances.add(inst);
-                    window.requestAnimationFrame(() => positionSlider(inst, activeMode));
+                    const badge = createTaskModeBadge(false);
+                    heroSlot.appendChild(badge);
+                    instances.add(badge);
                 }
                 // 2. Composer tool row host slot (`conversation.input.left` when DSH's preset chip renders)
                 const inputLeft = document.querySelector('[data-slot="conversation.input.left"]');
                 if (inputLeft) {
                     const presetItem = inputLeft.querySelector('[data-plugin*="ui-agent-preset"][data-slot-item]');
-                    const hasNativeChip = Boolean(presetItem?.querySelector('button:not(.dsh-mu-mode-btn)'));
+                    const hasNativeChip = Boolean(presetItem?.querySelector('button'));
                     const existingComposer = inputLeft.querySelector('[data-mu-mode-bar="composer"]');
                     if (hasNativeChip && presetItem && !existingComposer) {
-                        const inst = createModeBar(true, handlePick);
-                        presetItem.appendChild(inst.root);
-                        instances.add(inst);
-                        window.requestAnimationFrame(() => positionSlider(inst, activeMode));
+                        const badge = createTaskModeBadge(true);
+                        presetItem.appendChild(badge);
+                        instances.add(badge);
                     }
                     else if (!hasNativeChip && existingComposer) {
                         existingComposer.remove();
+                        instances.delete(existingComposer);
                     }
                 }
-                syncFromSession();
+                for (const inst of [...instances]) {
+                    if (!inst.isConnected)
+                        instances.delete(inst);
+                }
+                ensurePinnedToTaskMode();
             };
-            // Wire into DSH client Cordis context if available (optional & fail-safe)
             const wireServices = (targetCtx) => {
                 const s = targetCtx.get?.('sessions');
                 const r = targetCtx.get?.('remote');
@@ -3199,27 +3056,10 @@
                     agentPresetsRemote = r.agentPresets;
                 if (sessionsSvc?.list && !unsubSessions) {
                     unsubSessions = sessionsSvc.list.subscribe(() => {
-                        syncFromSession();
+                        ensurePinnedToTaskMode();
                     });
                 }
-                if (agentPresetsRemote?.list) {
-                    void agentPresetsRemote
-                        .list()
-                        .then((res) => {
-                        if (disposed || !res?.ok)
-                            return;
-                        const def = res.value?.presets?.find((p) => p.isDefault)?.id;
-                        if (def === 'chat' || def === 'standard') {
-                            defaultMode = def;
-                            if (!findCurrentSession() && !stagedMode) {
-                                activeMode = def;
-                                renderState();
-                            }
-                        }
-                    })
-                        .catch(() => { });
-                }
-                syncFromSession();
+                ensurePinnedToTaskMode();
             };
             if (clientCtx?.inject) {
                 try {
@@ -3229,7 +3069,6 @@
                     });
                 }
                 catch {
-                    // Fallback: try direct getters if inject rejects
                     if (clientCtx.get)
                         wireServices(clientCtx);
                 }
@@ -3251,20 +3090,12 @@
                 })
                 : null;
             domObserver?.observe(document.body, { childList: true, subtree: true });
-            const onResize = () => {
-                for (const inst of instances) {
-                    if (inst.root.isConnected)
-                        positionSlider(inst, activeMode);
-                }
-            };
-            window.addEventListener('resize', onResize);
             return () => {
                 disposed = true;
                 unsubSessions?.();
                 domObserver?.disconnect();
-                window.removeEventListener('resize', onResize);
                 for (const inst of instances)
-                    inst.root.remove();
+                    inst.remove();
                 instances.clear();
             };
         }
@@ -3791,7 +3622,7 @@
               border-radius: var(--dsw-radius-md, 10px);
             }
 
-            /* ---- Gemini-style Left-Right Direct-Click Mode Switcher (聊天模式 | 任务模式) ---- */
+            /* ---- Gemini-style Single Task Mode Pill (任务模式) ---- */
             .dsh-mu-mode-bar {
               position: relative;
               display: inline-flex;
@@ -3806,100 +3637,45 @@
               flex: none;
               height: 32px;
               isolation: isolate;
-              transition: opacity 0.16s ease, border-color 0.16s ease;
+            }
+            .dsh-mu-mode-bar[data-single="true"] {
+              padding: 0;
+              border-color: rgba(59, 130, 246, 0.24);
+              background: var(--dsw-alias-bg-elevated, var(--mu-bg));
+              box-shadow: 0 1px 4px rgba(15, 23, 42, 0.08), 0 0 0 0.5px rgba(59, 130, 246, 0.08);
             }
             .dsh-mu-mode-bar[data-compact="true"] {
               height: 28px;
-              padding: 2px;
             }
-            .dsh-mu-mode-bar[data-locked="true"] {
-              opacity: 0.72;
-            }
-            .dsh-mu-mode-bar[data-busy="true"] {
-              opacity: 0.68;
-              pointer-events: none;
-            }
-            .dsh-mu-mode-slider {
-              position: absolute;
-              top: 3px;
-              left: 3px;
-              bottom: 3px;
-              border-radius: 999px;
-              background: var(--dsw-alias-bg-elevated, var(--mu-bg));
-              border: 1px solid rgba(59, 130, 246, 0.24);
-              box-shadow: 0 1px 4px rgba(15, 23, 42, 0.10), 0 0 0 0.5px rgba(59, 130, 246, 0.08);
-              transition: transform 220ms cubic-bezier(0.2, 0, 0, 1), width 220ms cubic-bezier(0.2, 0, 0, 1);
-              z-index: 0;
-              pointer-events: none;
-            }
-            .dsh-mu-mode-bar[data-compact="true"] .dsh-mu-mode-slider {
-              top: 2px;
-              left: 2px;
-              bottom: 2px;
-            }
-            @media (prefers-color-scheme: dark) {
-              .dsh-mu-mode-bar {
-                background: var(--dsw-alias-interactive-bg-hover, rgba(148, 163, 184, 0.12));
-                border-color: var(--dsw-alias-border-subtle, rgba(148, 163, 184, 0.18));
-              }
-              .dsh-mu-mode-slider {
-                background: var(--dsw-alias-bg-elevated, #1e293b);
-                border-color: rgba(96, 165, 250, 0.34);
-                box-shadow: 0 1px 6px rgba(0, 0, 0, 0.36);
-              }
-            }
-            .dsh-mu-mode-btn {
-              position: relative;
-              z-index: 1;
+            .dsh-mu-mode-pill {
               display: inline-flex;
               align-items: center;
               justify-content: center;
               gap: 5px;
               height: 100%;
               padding: 0 12px;
-              border: none;
               border-radius: 999px;
-              background: transparent;
-              color: var(--dsw-alias-label-secondary, var(--mu-muted));
+              color: var(--dsw-alias-label-primary, var(--mu-text));
               font-size: 12.5px;
-              font-weight: 500;
+              font-weight: 600;
               line-height: 1;
               white-space: nowrap;
-              cursor: pointer;
-              outline: none;
-              transition: color 180ms ease;
             }
-            .dsh-mu-mode-bar[data-compact="true"] .dsh-mu-mode-btn {
-              padding: 0 9px;
+            .dsh-mu-mode-bar[data-compact="true"] .dsh-mu-mode-pill {
+              padding: 0 10px;
               font-size: 12px;
               gap: 4px;
             }
-            .dsh-mu-mode-btn:hover:not(:disabled):not([aria-checked="true"]) {
-              color: var(--dsw-alias-label-primary, var(--mu-text));
-            }
-            .dsh-mu-mode-btn[aria-checked="true"] {
-              color: var(--dsw-alias-label-primary, var(--mu-text));
-              font-weight: 600;
-            }
-            .dsh-mu-mode-btn[aria-checked="true"] .dsh-mu-mode-icon {
-              color: var(--dsw-alias-state-business-primary, var(--mu-primary));
-            }
-            .dsh-mu-mode-btn:focus-visible {
-              box-shadow: 0 0 0 2px var(--dsw-focus-ring-color, var(--mu-primary));
-            }
-            .dsh-mu-mode-btn:disabled {
-              cursor: default;
+            @media (prefers-color-scheme: dark) {
+              .dsh-mu-mode-bar[data-single="true"] {
+                background: var(--dsw-alias-bg-elevated, #1e293b);
+                border-color: rgba(96, 165, 250, 0.34);
+                box-shadow: 0 1px 6px rgba(0, 0, 0, 0.36);
+              }
             }
             .dsh-mu-mode-icon {
               flex: none;
-              transition: color 180ms ease;
-            }
-            @media (prefers-reduced-motion: reduce) {
-              .dsh-mu-mode-slider,
-              .dsh-mu-mode-btn,
-              .dsh-mu-mode-icon {
-                transition: none;
-              }
+              color: var(--dsw-alias-state-business-primary, var(--mu-primary));
             }
 
             /* ---- Floating UX Toast (Upload limit guard & Mode switcher refusal) ---- */

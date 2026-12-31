@@ -40,11 +40,11 @@ export const BLOCKED_NAMESPACES_FOR_USER = Object.freeze([
     'deepseekChatImport',
     'pluginRegistryProbe',
 ]);
-/** Agent presets accessible to regular users: Chat mode and Task mode (`standard`). */
-export const ALLOWED_USER_AGENT_PRESETS = new Set(['chat', 'standard']);
+/** Agent presets accessible to regular users: Task mode (`standard`) ONLY. */
+export const ALLOWED_USER_AGENT_PRESETS = new Set(['standard']);
 /**
  * Validate requested agent preset for regular users on `agentPresets/select`
- * and `session/create`. Allows ONLY `'chat'` and `'standard'`.
+ * and `session/create`. Allows ONLY `'standard'` (`任务模式`).
  */
 export function validateAgentPresetForUser(action, args) {
     if (args === undefined)

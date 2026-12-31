@@ -1,17 +1,13 @@
 import type { MultiuserSnapshot } from '../../shared/types.js';
-export type UserModeId = 'chat' | 'standard';
+export type UserModeId = 'standard';
 export interface ClientCordisContextLike {
     effect?: (fn: () => () => void, label?: string) => void;
     inject?: (services: string[], callback: (child: ClientCordisContextLike) => void) => void;
     get?: <T = unknown>(name: string) => T | undefined;
 }
 /**
- * Gemini-style left-right direct-click mode switcher (`聊天模式` | `任务模式`)
- * mounted strictly for regular users (`role === 'user'`).
- *
- * Visually replaces DSH's native dropdown picker in both Hero
- * (`[data-slot="conversation.hero.agentPreset"]`) and Composer
- * (`[data-slot="conversation.input.left"] [data-plugin*="ui-agent-preset"]`),
- * synchronizing live session state & switching via `ctx.remote.agentPresets.select`.
+ * Single Gemini-style `✦ 任务模式` pill badge for regular users (`role === 'user'`).
+ * Replaces DSH's native preset dropdown visually in Hero and Composer, and silently
+ * pins any blank regular-user session to `'standard'` if the host default differs.
  */
 export declare function mountGeminiModeSwitcher(snapshot: MultiuserSnapshot, clientCtx?: ClientCordisContextLike): () => void;

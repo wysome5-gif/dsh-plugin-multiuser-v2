@@ -510,7 +510,7 @@ export function ensureDesignSystemStyles(): void {
       border-radius: var(--dsw-radius-md, 10px);
     }
 
-    /* ---- Gemini-style Left-Right Direct-Click Mode Switcher (聊天模式 | 任务模式) ---- */
+    /* ---- Gemini-style Single Task Mode Pill (任务模式) ---- */
     .dsh-mu-mode-bar {
       position: relative;
       display: inline-flex;
@@ -525,100 +525,45 @@ export function ensureDesignSystemStyles(): void {
       flex: none;
       height: 32px;
       isolation: isolate;
-      transition: opacity 0.16s ease, border-color 0.16s ease;
+    }
+    .dsh-mu-mode-bar[data-single="true"] {
+      padding: 0;
+      border-color: rgba(59, 130, 246, 0.24);
+      background: var(--dsw-alias-bg-elevated, var(--mu-bg));
+      box-shadow: 0 1px 4px rgba(15, 23, 42, 0.08), 0 0 0 0.5px rgba(59, 130, 246, 0.08);
     }
     .dsh-mu-mode-bar[data-compact="true"] {
       height: 28px;
-      padding: 2px;
     }
-    .dsh-mu-mode-bar[data-locked="true"] {
-      opacity: 0.72;
-    }
-    .dsh-mu-mode-bar[data-busy="true"] {
-      opacity: 0.68;
-      pointer-events: none;
-    }
-    .dsh-mu-mode-slider {
-      position: absolute;
-      top: 3px;
-      left: 3px;
-      bottom: 3px;
-      border-radius: 999px;
-      background: var(--dsw-alias-bg-elevated, var(--mu-bg));
-      border: 1px solid rgba(59, 130, 246, 0.24);
-      box-shadow: 0 1px 4px rgba(15, 23, 42, 0.10), 0 0 0 0.5px rgba(59, 130, 246, 0.08);
-      transition: transform 220ms cubic-bezier(0.2, 0, 0, 1), width 220ms cubic-bezier(0.2, 0, 0, 1);
-      z-index: 0;
-      pointer-events: none;
-    }
-    .dsh-mu-mode-bar[data-compact="true"] .dsh-mu-mode-slider {
-      top: 2px;
-      left: 2px;
-      bottom: 2px;
-    }
-    @media (prefers-color-scheme: dark) {
-      .dsh-mu-mode-bar {
-        background: var(--dsw-alias-interactive-bg-hover, rgba(148, 163, 184, 0.12));
-        border-color: var(--dsw-alias-border-subtle, rgba(148, 163, 184, 0.18));
-      }
-      .dsh-mu-mode-slider {
-        background: var(--dsw-alias-bg-elevated, #1e293b);
-        border-color: rgba(96, 165, 250, 0.34);
-        box-shadow: 0 1px 6px rgba(0, 0, 0, 0.36);
-      }
-    }
-    .dsh-mu-mode-btn {
-      position: relative;
-      z-index: 1;
+    .dsh-mu-mode-pill {
       display: inline-flex;
       align-items: center;
       justify-content: center;
       gap: 5px;
       height: 100%;
       padding: 0 12px;
-      border: none;
       border-radius: 999px;
-      background: transparent;
-      color: var(--dsw-alias-label-secondary, var(--mu-muted));
+      color: var(--dsw-alias-label-primary, var(--mu-text));
       font-size: 12.5px;
-      font-weight: 500;
+      font-weight: 600;
       line-height: 1;
       white-space: nowrap;
-      cursor: pointer;
-      outline: none;
-      transition: color 180ms ease;
     }
-    .dsh-mu-mode-bar[data-compact="true"] .dsh-mu-mode-btn {
-      padding: 0 9px;
+    .dsh-mu-mode-bar[data-compact="true"] .dsh-mu-mode-pill {
+      padding: 0 10px;
       font-size: 12px;
       gap: 4px;
     }
-    .dsh-mu-mode-btn:hover:not(:disabled):not([aria-checked="true"]) {
-      color: var(--dsw-alias-label-primary, var(--mu-text));
-    }
-    .dsh-mu-mode-btn[aria-checked="true"] {
-      color: var(--dsw-alias-label-primary, var(--mu-text));
-      font-weight: 600;
-    }
-    .dsh-mu-mode-btn[aria-checked="true"] .dsh-mu-mode-icon {
-      color: var(--dsw-alias-state-business-primary, var(--mu-primary));
-    }
-    .dsh-mu-mode-btn:focus-visible {
-      box-shadow: 0 0 0 2px var(--dsw-focus-ring-color, var(--mu-primary));
-    }
-    .dsh-mu-mode-btn:disabled {
-      cursor: default;
+    @media (prefers-color-scheme: dark) {
+      .dsh-mu-mode-bar[data-single="true"] {
+        background: var(--dsw-alias-bg-elevated, #1e293b);
+        border-color: rgba(96, 165, 250, 0.34);
+        box-shadow: 0 1px 6px rgba(0, 0, 0, 0.36);
+      }
     }
     .dsh-mu-mode-icon {
       flex: none;
-      transition: color 180ms ease;
-    }
-    @media (prefers-reduced-motion: reduce) {
-      .dsh-mu-mode-slider,
-      .dsh-mu-mode-btn,
-      .dsh-mu-mode-icon {
-        transition: none;
-      }
+      color: var(--dsw-alias-state-business-primary, var(--mu-primary));
     }
 
     /* ---- Floating UX Toast (Upload limit guard & Mode switcher refusal) ---- */

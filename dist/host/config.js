@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DEFAULT_TASK_MODE_PROMPT } from './guard/task-mode-prompt.js';
 function parseBool(value, fallback) {
     if (value === undefined || value === '')
         return fallback;
@@ -272,6 +273,7 @@ export function resolveConfig(input = {}, env = process.env) {
         sandboxProxyUrl,
         sandboxDaemonPath: daemonPath,
         maxUploadBytes: parsePositiveInt(input.maxUploadBytes ?? env.DSH_MAX_UPLOAD_BYTES, DEFAULT_MAX_UPLOAD_BYTES, 1024),
+        taskModePrompt: (input.taskModePrompt ?? env.DSH_TASK_MODE_PROMPT)?.trim() || DEFAULT_TASK_MODE_PROMPT,
         dangerousPlugins: Object.freeze(input.dangerousPlugins ?? []),
         publicPaths: Object.freeze(publicPaths),
         ldapDefaults: resolveLdapDefaults(input.ldap, env),

@@ -12,6 +12,7 @@ import type {
   SandboxProviderPreference,
   SandboxRuntime,
 } from '../shared/types.js';
+import { DEFAULT_TASK_MODE_PROMPT } from './guard/task-mode-prompt.js';
 
 function parseBool(value: string | undefined, fallback: boolean): boolean {
   if (value === undefined || value === '') return fallback;
@@ -379,6 +380,8 @@ export function resolveConfig(
       DEFAULT_MAX_UPLOAD_BYTES,
       1024,
     ),
+    taskModePrompt:
+      (input.taskModePrompt ?? env.DSH_TASK_MODE_PROMPT)?.trim() || DEFAULT_TASK_MODE_PROMPT,
     dangerousPlugins: Object.freeze(input.dangerousPlugins ?? []),
     publicPaths: Object.freeze(publicPaths),
     ldapDefaults: resolveLdapDefaults(input.ldap, env),

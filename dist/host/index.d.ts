@@ -45,11 +45,10 @@ export { createSandboxToolGuards, executeToolInSandbox, translatePathToContainer
 export { classifyPluginRisk, isHardBlockedPlugin, normalizePluginId, resolvePresetPluginIds, HARD_BLOCKED_PLUGINS, PLUGIN_GRANT_PRESETS, } from './guard/plugin-risk.js';
 export { BUILTIN_PLUGIN_CATALOG, DEFAULT_BUILTIN_BASIC_CHAT_PLUGIN_IDS, DEFAULT_BUILTIN_SANDBOX_PLUGIN_IDS, DEFAULT_BUILTIN_BASIC_AND_SANDBOX_PLUGIN_IDS, DEFAULT_BUILTIN_NETWORK_WEB_PLUGIN_IDS, lookupBuiltinPluginMeta, } from './guard/builtin-plugin-catalog.js';
 export { resolveLocalizedText, humanizePluginId, stripIncludePrefix, } from '../shared/localize.js';
-export { UserWorkspaceService, defaultCloudWorkspaceTitle } from './guard/workspace-service.js';
+export { DEFAULT_TASK_MODE_PROMPT, TASK_MODE_PROMPT_SECTION_NAME, TASK_MODE_PROMPT_ORDER, DEFAULT_CODING_AGENT_PREFIX, TASK_MODE_PERSONA_PREFIX, isTaskModeSession, rewriteTaskModeAssembly, installTaskModePrompt, } from './guard/task-mode-prompt.js';
+export { UserWorkspaceService, defaultCloudWorkspaceTitle, } from './guard/workspace-service.js';
 export declare const TASK_MODE_DISPLAY_NAME = "\u4EFB\u52A1\u6A21\u5F0F";
-export declare const TASK_MODE_DISPLAY_DESCRIPTION = "\u5904\u7406\u4EE3\u7801\u3001\u6587\u4EF6\u548C\u8D44\u6599\uFF0C\u9002\u5408\u5927\u591A\u6570\u4EFB\u52A1\u3002Agent \u4F1A\u6309\u9700\u4F7F\u7528\u9694\u79BB\u6C99\u7BB1\u5185\u7684\u68C0\u7D22\u3001\u7F16\u8F91\u548C\u7EC8\u7AEF\u7B49\u5DE5\u5177\u3002";
-export declare const CHAT_MODE_DISPLAY_NAME = "\u804A\u5929\u6A21\u5F0F";
-export declare const CHAT_MODE_DISPLAY_DESCRIPTION = "\u63A5\u8FD1 DeepSeek \u7F51\u9875\u7AEF\u7684\u8F7B\u91CF\u5BF9\u8BDD\u4F53\u9A8C\uFF1A\u4E0D\u8BFB\u5199\u5DE5\u4F5C\u533A\u6587\u4EF6\uFF0C\u4E5F\u4E0D\u6267\u884C\u547D\u4EE4\u3002";
+export declare const TASK_MODE_DISPLAY_DESCRIPTION = "\u9AD8\u6548\u6280\u672F\u65B9\u6848\u4E0E\u6392\u969C\u4EFB\u52A1\u6A21\u5F0F\uFF1A\u4F18\u5148\u4F9D\u636E\u5DF2\u6388\u6743\u6280\u80FD\u4E0E\u5B98\u65B9\u6587\u6863\u76F4\u63A5\u7ED9\u51FA\u89E3\u51B3\u65B9\u6848\uFF0C\u4E0D\u4E3B\u52A8\u5916\u8FDE\u670D\u52A1\u6216\u4FEE\u6539\u914D\u7F6E\uFF1B\u652F\u6301\u5206\u6790\u4E0A\u4F20\u6587\u4EF6\u4E0E\u56FE\u7247\u3002";
 export interface AgentPresetRosterEntryLike {
     readonly id: string;
     readonly isDefault?: boolean;
@@ -68,8 +67,7 @@ export interface AgentPresetLabelLike {
 }
 /**
  * Rename `standard` -> `任务模式` across all roles, and for regular users
- * restrict the visible preset roster strictly to `['chat', 'standard']`
- * (left = 聊天模式, right = 任务模式).
+ * restrict the visible preset roster strictly to `['standard']` (`任务模式` only).
  */
 export declare function projectAgentPresetRoster<T extends AgentPresetRosterLike>(roster: T, isRegularUser: boolean): T;
 /** Rename `standard` preset label to `任务模式` for Session Header display. */

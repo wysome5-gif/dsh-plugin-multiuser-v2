@@ -233,7 +233,7 @@ export function evaluateRpcAccess(options) {
                 allow: false,
                 status: 403,
                 code: 'rbac/preset-forbidden',
-                message: '普通用户仅支持切换至聊天模式或任务模式',
+                message: '普通用户仅支持使用任务模式',
             };
         }
     }

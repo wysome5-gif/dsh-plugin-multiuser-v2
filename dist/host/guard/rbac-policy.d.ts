@@ -12,11 +12,11 @@ export declare const ALLOWED_METADATA_ACTIONS: ReadonlySet<string>;
  * shared MCP servers execute outside the per-user subprocess sandbox (`bwrap` / `landlock`).
  */
 export declare const BLOCKED_NAMESPACES_FOR_USER: readonly string[];
-/** Agent presets accessible to regular users: Chat mode and Task mode (`standard`). */
+/** Agent presets accessible to regular users: Task mode (`standard`) ONLY. */
 export declare const ALLOWED_USER_AGENT_PRESETS: ReadonlySet<string>;
 /**
  * Validate requested agent preset for regular users on `agentPresets/select`
- * and `session/create`. Allows ONLY `'chat'` and `'standard'`.
+ * and `session/create`. Allows ONLY `'standard'` (`任务模式`).
  */
 export declare function validateAgentPresetForUser(action: string, args: Readonly<Record<string, unknown>> | undefined): DshRemoteAccessDecision;
 /** Fast canonical base64 decoded byte estimate (without allocating the full buffer). */
